@@ -1119,21 +1119,20 @@ class MiniCard(QWidget):
             paint_icon(p, glyph, rect.adjusted(10.5, 10.5, -10.5, -10.5), fg,
                        width=1.55)
 
-        p.setFont(_font(8.5, 400, 1.5))
+        # 底部右角：LUCKY DRAW 一行，BY YERINWORKER 在其下一行，
+        # 字号/字距/颜色同一套（8.5px、1.2 字距、outline）。
+        p.setFont(_font(8.5, 400, 1.2))
         if armed:
             p.setPen(QColor(COLORS["error"]))
-            txt = t("float_reset_confirm")
+            p.drawText(QRectF(96, 296, CARD_W - 116, 40),
+                       Qt.AlignRight | Qt.AlignVCenter,
+                       t("float_reset_confirm"))
         else:
             p.setPen(QColor(COLORS["outline"]))
-            txt = "LUCKY  DRAW"
-        p.drawText(QRectF(120, 296, CARD_W - 140, 40),
-                   Qt.AlignRight | Qt.AlignVCenter, txt)
-
-        # 落款：右下角，压在 LUCKY DRAW 下面；颜色只比卡面深一点
-        p.setFont(_font(10.5, 400, 0.9))
-        p.setPen(QColor(COLORS["sign_ink"]))
-        p.drawText(QRectF(0, CARD_H - 24, CARD_W - 20, 16),
-                   Qt.AlignRight | Qt.AlignVCenter, "By YerinWorker")
+            p.drawText(QRectF(96, 294, CARD_W - 116, 18),
+                       Qt.AlignRight | Qt.AlignVCenter, "LUCKY  DRAW")
+            p.drawText(QRectF(96, 312, CARD_W - 116, 18),
+                       Qt.AlignRight | Qt.AlignVCenter, "BY YERINWORKER")
 
     def _paint_roll(self, p: QPainter, rect: QRectF, px: int):
         txt = self._num or "--"

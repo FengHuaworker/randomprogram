@@ -514,11 +514,13 @@ class BatchCard(QWidget):
         else:
             self._paint_result(p, k)
 
-        # 签名：右下角
-        p.setPen(QColor(COLORS["sign_ink"]))
-        p.setFont(_art_font(13))
-        p.drawText(QRectF(0, BATCH_H - 32, BATCH_W - 24, 20),
-                   Qt.AlignRight | Qt.AlignVCenter, "By YerinWorker")
+        # 落款：右下角两行，和迷你卡 / 顶栏同一套写法
+        p.setPen(QColor(COLORS["outline"]))
+        p.setFont(_art_font(9))
+        p.drawText(QRectF(0, BATCH_H - 62, BATCH_W - 24, 18),
+                   Qt.AlignRight | Qt.AlignVCenter, "LUCKY  DRAW")
+        p.drawText(QRectF(0, BATCH_H - 44, BATCH_W - 24, 18),
+                   Qt.AlignRight | Qt.AlignVCenter, "BY YERINWORKER")
         p.restore()
         p.end()
 
@@ -607,4 +609,4 @@ class BatchCard(QWidget):
 
 def _art_font(px: int) -> QFont:
     from .theme import art_font
-    return art_font(px, 1.0)
+    return art_font(px, 2.2)

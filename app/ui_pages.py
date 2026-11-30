@@ -36,8 +36,7 @@ from .ui_widgets import (RollLabel, SealMark, StampRing, Halo, Badge,
                          fade_in, fade_slide_in, snack, SwitchControl, NumberStepper, ChoiceChip,
                          Banner, BatchRevealOverlay, enable_touch_scroll,
                          flash_item_background, hairline, PaperCard,
-                         glow_pixmap, IconGlyph, PctBarDelegate, WrapLabel,
-                         signature_label)
+                         glow_pixmap, IconGlyph, PctBarDelegate, WrapLabel)
 
 
 def _page_kicker(num: str) -> QLabel:
@@ -226,13 +225,6 @@ class DrawPage(QWidget):
         hv.setContentsMargins(24, 16, 24, 20)
         hv.setSpacing(8)
         self.hero_lay = hv
-
-        # 落款：贴在抽号卡片右下角。用绝对定位而不是塞进布局——布局里的
-        # 那一行按钮是居中的，落款跟着排会跑到按钮中间去；这里只要在卡片
-        # 圆角内侧留一点边距，贴着角走。hero 尺寸变化时重算（见 eventFilter）。
-        self.signature = signature_label(self.hero, 13)
-        self.signature.hide()
-        self.hero.installEventFilter(self)
 
         self.banner = Banner(self, "", "")
         hv.addWidget(self.banner)
@@ -958,22 +950,7 @@ class DrawPage(QWidget):
         if obj in (self.content, self.scroll) and event.type() == event.Type.Resize:
             if not getattr(self, "_stretching", False):
                 self._stretch_grid()
-        elif obj is self.hero and event.type() == event.Type.Resize:
-            self._place_signature()
         return super().eventFilter(obj, event)
-
-    def _place_signature(self):
-        """把落款钉在 hero 卡片右下角内侧（圆角留白之内）。"""
-        lab = getattr(self, "signature", None)
-        if lab is None:
-            return
-        lab.adjustSize()
-        pad_r, pad_b = 28, 15
-        x = max(0, self.hero.width() - lab.width() - pad_r)
-        y = max(0, self.hero.height() - lab.height() - pad_b)
-        lab.move(x, y)
-        lab.show()
-        lab.raise_()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1005,7 +982,6 @@ class DrawPage(QWidget):
         super().showEvent(event)
         self._apply_layout()
         self._stretch_grid()
-        QTimer.singleShot(0, self._place_signature)
 
     def retranslate(self):
         self.t_round.setText(t("round_title"))

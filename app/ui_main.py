@@ -77,12 +77,24 @@ class MainWindow(QMainWindow):
         self.title_lab = QLabel(t("app_title"))
         self.title_lab.setObjectName("AppTitle")
         tb.addWidget(self.title_lab)
+        # 顶栏落款：LUCKY DRAW 在上、BY YERINWORKER 在下，两行同一套
+        # 字号/字距/颜色，像书籍扉页上的小字。放在顶栏而不是某一页里，
+        # 所以切到记录/统计/配置/屏蔽，落款都还在。
+        cap_box = QWidget(topbar)
+        cap_box.setStyleSheet("background:transparent;")
+        cap_lay = QVBoxLayout(cap_box)
+        cap_lay.setContentsMargins(0, 0, 0, 0)
+        cap_lay.setSpacing(1)
+        cap_style = (f"color:{COLORS['outline']}; font-size:9px;"
+                     "letter-spacing:2.6px; background:transparent;")
         self.caption_lab = QLabel("LUCKY DRAW")
-        self.caption_lab.setStyleSheet(
-            f"color:{COLORS['outline']}; font-size:9px; letter-spacing:3px;"
-            "background:transparent;")
+        self.caption_lab.setStyleSheet(cap_style)
+        self.credit_lab = QLabel("BY YERINWORKER")
+        self.credit_lab.setStyleSheet(cap_style)
+        cap_lay.addWidget(self.caption_lab)
+        cap_lay.addWidget(self.credit_lab)
         tb.addSpacing(8)
-        tb.addWidget(self.caption_lab, 0, Qt.AlignVCenter)
+        tb.addWidget(cap_box, 0, Qt.AlignVCenter)
         tb.addSpacing(14)
 
         # 班级选择：M3 圆角容器 + 下拉 + 折叠箭头
