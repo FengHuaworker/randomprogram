@@ -3070,11 +3070,14 @@ class PctBarDelegate(QStyledItemDelegate):
 # 签名（艺术字）
 # ===========================================================================
 
-def signature_label(parent=None, px: int = 22, color: str | None = None) -> QLabel:
-    """「By YerinWorker」签名。字族随包（assets/fonts/GreatVibes-Regular.ttf），
-    不依赖系统是否装了手写体。"""
+def signature_label(parent=None, px: int = 14, color: str | None = None) -> QLabel:
+    """「By YerinWorker」落款。字族随包（assets/fonts/Questrial-Regular.ttf）。
+
+    默认小、默认浅（COLORS["sign_ink"] 只比卡片底色深一点）：落款是水印，
+    不是标题。需要更明显时由调用处显式给 px / color。
+    """
     lab = QLabel("By YerinWorker", parent)
-    lab.setStyleSheet(theme.art_style(px, color or theme.COLORS["ink_faint"]))
+    lab.setStyleSheet(theme.art_style(px, color or theme.COLORS["sign_ink"]))
     lab.setAttribute(Qt.WA_TransparentForMouseEvents, True)
     lab.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
     return lab

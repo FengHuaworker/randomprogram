@@ -70,6 +70,8 @@ COLORS = {
     # 卡片描边：代替阴影表达层级。比 outline_variant 淡、比底色深，
     # 在 #F1F3F8 底上刚好勾出白卡轮廓，不会显得发黑。
     "card_border": "#DCE1EB",
+    # 落款：只比卡片底色深一点，像压印在纸上的水印，不抢内容
+    "sign_ink": "#E2E8F1",
 }
 
 # 旧键名别名（历史页面仍引用）
@@ -640,21 +642,11 @@ def display_font(size_px: int, weight: int = 400) -> QFont:
     return f
 
 
-# 签名的艺术字：随包（assets/fonts/GreatVibes-Regular.ttf，SIL OFL）。
-# 不依赖系统字体，换机器/机房不会退回宋体。
-ART_FONT = "Great Vibes"
-ART_FONT_CANDIDATES = ("Great Vibes", "Segoe Script", "Palace Script MT")
-
-
-def art_font(size_px: int, spacing: float = 0.6) -> QFont:
-    from PySide6.QtGui import QFontDatabase
-    fam = ART_FONT
-    try:
-        if ART_FONT not in set(QFontDatabase.families()):
-            fam = _first_available(ART_FONT_CANDIDATES)
-    except Exception:
-        pass
-    f = QFont(fam, 10)
+# 落款字体：跟随全站字体（本地 CJK 字体，Windows 上是宋体）。
+# 早期版本随包过手写体和几何无衬线，都太「设计」：落款只要安静，
+# 跟正文同族才不会像临时贴上去的一行小字；也省掉一套用不到的字库。
+def art_font(size_px: int, spacing: float = 1.2) -> QFont:
+    f = QFont(FONT_SANS.strip('"'), 10)
     f.setPixelSize(size_px)
     f.setWeight(QFont.Weight.Normal)
     f.setStyleStrategy(QFont.PreferAntialias)
@@ -666,14 +658,7 @@ def art_font(size_px: int, spacing: float = 0.6) -> QFont:
     return f
 
 
-def art_style(size: int, color: str, spacing: float = 0.6) -> str:
-    """QLabel 用：艺术字字族 + 字号 + 颜色。"""
-    from PySide6.QtGui import QFontDatabase
-    fam = ART_FONT
-    try:
-        if ART_FONT not in set(QFontDatabase.families()):
-            fam = _first_available(ART_FONT_CANDIDATES)
-    except Exception:
-        pass
-    return (f'font-family:"{fam}"; font-size:{size}px; color:{color};'
+def art_style(size: int, color: str, spacing: float = 1.2) -> str:
+    """QLabel 用：与全站同族的落款样式（小字 + 字距 + 浅色）。"""
+    return (f'font-family:{FONT_SANS}; font-size:{size}px; color:{color};'
             f' background:transparent; letter-spacing:{spacing}px;')

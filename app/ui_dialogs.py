@@ -715,7 +715,7 @@ class AppSettingsDialog(MaterialDialog):
         sig_row = QHBoxLayout()
         sig_row.setContentsMargins(0, 2, 0, 0)
         sig_row.addStretch(1)
-        self.signature = signature_label(self.body, 26, COLORS["ink_soft"])
+        self.signature = signature_label(self.body, 13)
         sig_row.addWidget(self.signature)
         self.body_lay.addLayout(sig_row)
 

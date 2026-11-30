@@ -1129,6 +1129,12 @@ class MiniCard(QWidget):
         p.drawText(QRectF(120, 296, CARD_W - 140, 40),
                    Qt.AlignRight | Qt.AlignVCenter, txt)
 
+        # 落款：右下角，压在 LUCKY DRAW 下面；颜色只比卡面深一点
+        p.setFont(_font(10.5, 400, 0.9))
+        p.setPen(QColor(COLORS["sign_ink"]))
+        p.drawText(QRectF(0, CARD_H - 24, CARD_W - 20, 16),
+                   Qt.AlignRight | Qt.AlignVCenter, "By YerinWorker")
+
     def _paint_roll(self, p: QPainter, rect: QRectF, px: int):
         txt = self._num or "--"
         prev = self._prev

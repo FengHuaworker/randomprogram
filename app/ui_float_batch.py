@@ -515,9 +515,9 @@ class BatchCard(QWidget):
             self._paint_result(p, k)
 
         # 签名：右下角
-        p.setPen(QColor(COLORS["ink_faint"]))
-        p.setFont(_art_font(19))
-        p.drawText(QRectF(0, BATCH_H - 44, BATCH_W - 22, 26),
+        p.setPen(QColor(COLORS["sign_ink"]))
+        p.setFont(_art_font(13))
+        p.drawText(QRectF(0, BATCH_H - 32, BATCH_W - 24, 20),
                    Qt.AlignRight | Qt.AlignVCenter, "By YerinWorker")
         p.restore()
         p.end()
@@ -607,4 +607,4 @@ class BatchCard(QWidget):
 
 def _art_font(px: int) -> QFont:
     from .theme import art_font
-    return art_font(px, 0.6)
+    return art_font(px, 1.0)
