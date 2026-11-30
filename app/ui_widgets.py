@@ -3064,3 +3064,17 @@ class PctBarDelegate(QStyledItemDelegate):
         p.drawText(QRect(right - self._pct_w, r.top(), self._pct_w, r.height()),
                    Qt.AlignRight | Qt.AlignVCenter, f"{pct:.1f}%")
         p.restore()
+
+
+# ===========================================================================
+# 签名（艺术字）
+# ===========================================================================
+
+def signature_label(parent=None, px: int = 22, color: str | None = None) -> QLabel:
+    """「By YerinWorker」签名。字族随包（assets/fonts/GreatVibes-Regular.ttf），
+    不依赖系统是否装了手写体。"""
+    lab = QLabel("By YerinWorker", parent)
+    lab.setStyleSheet(theme.art_style(px, color or theme.COLORS["ink_faint"]))
+    lab.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+    lab.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+    return lab

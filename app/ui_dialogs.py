@@ -28,7 +28,8 @@ from .ui_widgets import (make_button, ask, inform, MaterialDialog,
                          AppFilePickerDialog, enable_touch_scroll, SwitchControl,
                          ChoiceChip, SegmentedControl,
                          cross_fade, swap_text, swap_stack_page, pulse_opacity,
-                         reveal_widget, fade_in, stagger_fade_in)
+                         reveal_widget, fade_in, stagger_fade_in,
+                         signature_label)
 from .motion import (pop_in as m_pop_in, bounce as m_bounce,
                      stagger as m_stagger, flip_text as m_flip,
                      slide_switch as m_switch, burst as m_burst,
@@ -693,6 +694,30 @@ class AppSettingsDialog(MaterialDialog):
             f"color:{COLORS['ink_faint']}; font-size:13px; background:transparent;")
         self.body_lay.addWidget(self.admin_state)
         self._refresh_admin_state()
+
+        # ---- 关于：项目地址 + 签名 ----
+        about_lab = QLabel(t("set_github"), self.body)
+        about_lab.setStyleSheet(serif_style(16, COLORS["ink"], 600) + "; background:transparent;")
+        self.body_lay.addWidget(about_lab)
+        # Qt 的富文本对 <a style> 支持不稳，颜色写在 <font> 上最可靠
+        self.link = QLabel(
+            f'<a href="{app_data.PROJECT_URL}" style="text-decoration:none;">'
+            f'<font color="{COLORS["primary"]}">{app_data.PROJECT_URL}</font></a>',
+            self.body)
+        self.link.setOpenExternalLinks(True)
+        self.link.setToolTip(t("set_github_hint"))
+        self.link.setCursor(Qt.PointingHandCursor)
+        self.link.setStyleSheet(
+            f"font-size:13px; background:transparent; color:{COLORS['primary']};")
+        self.link.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        self.body_lay.addWidget(self.link)
+
+        sig_row = QHBoxLayout()
+        sig_row.setContentsMargins(0, 2, 0, 0)
+        sig_row.addStretch(1)
+        self.signature = signature_label(self.body, 26, COLORS["ink_soft"])
+        sig_row.addWidget(self.signature)
+        self.body_lay.addLayout(sig_row)
 
         self.add_action(t("dlg_cancel"), role="reject", primary=False)
         save = self.add_action(t("set_save"), role="none", primary=True)

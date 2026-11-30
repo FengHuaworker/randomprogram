@@ -55,6 +55,7 @@ def render(widget, path, scale=1, bg=None):
 def main():
     app = QApplication(sys.argv)
     load_font()
+    theme.register_fonts(str(ROOT))     # 艺术签名要用随包的 Great Vibes
     theme.apply_theme(app)
 
     tmp = Path(tempfile.mkdtemp(prefix="float_", dir=str(ROOT / ".tmp")))
@@ -168,6 +169,33 @@ def main():
         render(dock.card, OUT / "card_right.png", scale=2)
         print("card geometry", dock.card.geometry(), "ball", dock.ball.geometry())
         dock.card.close(instant=True)
+
+        # 长按 3 秒：球外圈进度
+        dock.ball.set_batch_t(0.62)
+        dock.ball.update()
+        render(dock.ball, OUT / "ball_batch_press.png", scale=3)
+        dock.ball.set_batch_t(0.0)
+        dock.ball.update()
+
+        # 批量窗：选人数 / 结果
+        dock.card.close(instant=True)
+        dock.batch.open_for(dock.ball)
+        app.processEvents()
+        dock.batch._reveal_anim.stop()
+        dock.batch._reveal = 1.0
+        dock.batch.wheel.setValue(5)
+        dock.batch.update()
+        render(dock.batch, OUT / "batch_pick.png", scale=2)
+
+        dock.batch.show_result([
+            {"num": 5, "name": "陈雨桐"}, {"num": 12, "name": "褚俊杰"},
+            {"num": 3, "name": "李小华"}, {"num": 9, "name": "周天翔"},
+            {"num": 1, "name": "王小明"}])
+        dock.batch._ticker.stop()
+        dock.batch._reveal_t = 1.0
+        dock.batch.update()
+        render(dock.batch, OUT / "batch_result.png", scale=2)
+        dock.batch.close(instant=True)
 
         # 全屏层：滚动中 / 落定
         for tag, state in (

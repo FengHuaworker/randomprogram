@@ -30,7 +30,8 @@ from pathlib import Path
 
 from PySide6.QtCore import (Qt, QObject, QPoint, QPointF, QRectF,
                             QTimer, QPropertyAnimation, QParallelAnimationGroup,
-                            QSequentialAnimationGroup, QEasingCurve, Property)
+                            QSequentialAnimationGroup, QVariantAnimation,
+                            QEasingCurve, Property)
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QFontMetricsF,
                            QGuiApplication, QIcon, QPainter, QPainterPath,
                            QPen, QBrush, QPixmap, QRadialGradient, QTransform)
@@ -40,6 +41,7 @@ from . import app_data
 from .lang import t
 from .theme import COLORS, display_font
 from .ui_widgets import paint_icon
+from .ui_float_batch import BatchCard
 
 # ---------------------------------------------------------------------------
 # 尺寸与节奏
@@ -50,7 +52,7 @@ CARD_W, CARD_H = 300, 356
 CARD_R = 22
 GAP = 1                  # 卡片与球窗口的贴合量（可见间距约 8px）
 EDGE_OFF = -6            # 允许球贴到屏幕边缘外 6px（视觉上正好压边）
-LONG_PRESS_MS = 340      # 长按进入拖拽
+LONG_PRESS_MS = 3000     # 按住 3 秒（期间不移动）弹批量抽号；拖动另由 DRAG_SLOP 判定
 DRAG_SLOP = 6            # 按住后移动超过该距离也直接进入拖拽
 CLICK_DELAY_MS = 110     # 单击延迟，给快速双击让路
 
@@ -152,10 +154,17 @@ class BallWindow(QWidget):
         self._suppress_click = False
         self._click_token = 0
 
+        self._batch_t = 0.0          # 长按进度 0~1（球外圈画进度弧）
         self._hold = QTimer(self)
         self._hold.setSingleShot(True)
         self._hold.setInterval(LONG_PRESS_MS)
-        self._hold.timeout.connect(self._begin_drag)
+        self._hold.timeout.connect(self._batch_hold_done)
+
+        self._press_anim = QVariantAnimation(self)
+        self._press_anim.setStartValue(0.0)
+        self._press_anim.setEndValue(1.0)
+        self._press_anim.setDuration(LONG_PRESS_MS)
+        self._press_anim.valueChanged.connect(lambda v: self.set_batch_t(float(v)))
 
         self._breath_timer = QTimer(self)
         self._breath_timer.setInterval(90)
@@ -179,6 +188,34 @@ class BallWindow(QWidget):
         self._press = float(v)
         self.update()
     press = Property(float, get_press, set_press)
+
+    def get_batch_t(self): return self._batch_t
+    def set_batch_t(self, v):
+        self._batch_t = float(v)
+        self.update()
+    batch_t = Property(float, get_batch_t, set_batch_t)
+
+    # ---- 长按 3 秒 → 批量抽号 ----
+    def _start_batch_press(self):
+        """按下即起进度；拖动或松手都会 cancel。"""
+        self.set_batch_t(0.0)
+        self._press_anim.stop()
+        self._press_anim.start()
+        self._hold.start()
+
+    def _cancel_batch_press(self):
+        self._hold.stop()
+        self._press_anim.stop()
+        if self._batch_t > 0.0:
+            self.set_batch_t(0.0)
+
+    def _batch_hold_done(self):
+        self._cancel_batch_press()
+        self._suppress_click = True
+        self._click_token += 1
+        self.set_press(0.0)
+        self._pressing = False
+        self.dock.open_batch()
 
     # ---- 状态 ----
     def set_running(self, on: bool):
@@ -315,7 +352,7 @@ class BallWindow(QWidget):
         self._hiding = True
         self._shown = False
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self._hold.stop()
+        self._cancel_batch_press()
         self._dragging = False
         self.set_press(0.0)
         if not self.isVisible():
@@ -433,6 +470,15 @@ class BallWindow(QWidget):
             start = int((90 - self._spin * 360) * 16)
             p.drawArc(arc_rect, start, -70 * 16)
 
+        # 长按进度：3 秒绕球一圈，到点弹批量抽号窗
+        if self._batch_t > 0.002:
+            p.setPen(QPen(QColor(139, 168, 199, 70), 2.2, Qt.SolidLine,
+                          Qt.RoundCap))
+            p.drawEllipse(c, arc_r, arc_r)
+            p.setPen(QPen(QColor(COLORS["accent"]), 2.6, Qt.SolidLine,
+                          Qt.RoundCap))
+            p.drawArc(arc_rect, 90 * 16, -int(360 * min(1.0, self._batch_t)) * 16)
+
         # 中心字：宋体「抽」，颜色随 hover 从墨蓝变强调蓝
         col = QColor(COLORS["primary"])
         if self._hover > 0.01:
@@ -462,7 +508,7 @@ class BallWindow(QWidget):
         self._win_origin = self.pos()
         self._click_token += 1
         self.set_press(1.0)
-        self._hold.start()
+        self._start_batch_press()
 
     def mouseMoveEvent(self, e):
         if not self._pressing:
@@ -486,7 +532,7 @@ class BallWindow(QWidget):
     def mouseReleaseEvent(self, e):
         if e.button() != Qt.LeftButton:
             return
-        self._hold.stop()
+        self._cancel_batch_press()
         self.set_press(0.0)
         was_drag = self._dragging
         self._dragging = False
@@ -525,6 +571,7 @@ class BallWindow(QWidget):
         self.dock.quick_draw()
 
     def _begin_drag(self):
+        self._cancel_batch_press()
         if not self._pressing or self._dragging:
             return
         if self.dock.block_ball():
@@ -1557,6 +1604,7 @@ class FloatDock(QObject):
         self.ball = BallWindow(self)
         self.ball.restore(data)
         self.card = MiniCard(self)
+        self.batch = BatchCard(self)
         self.overlay = ScreenDraw(self)
         self.toast = FloatToast(self)
 
@@ -1681,6 +1729,8 @@ class FloatDock(QObject):
                 self.ball.hide_out(animate=True)
             if self.card.is_open:
                 self.card.close(instant=not self.main_active())
+            if self.batch.is_open:
+                self.batch.close(instant=not self.main_active())
 
     def _on_focus(self, old, new):
         # 主窗口一拿到焦点就立刻收球；不等 180ms 轮询
@@ -1693,10 +1743,27 @@ class FloatDock(QObject):
     def toggle_card(self):
         if self.block_ball():
             return
+        # 单击窗与批量窗互斥：批量窗开着就先收它，不再叠一张迷你卡
+        if self.batch.is_open:
+            self.close_batch()
+            return
         if self.card.is_open:
             self.card.close()
         else:
             self.card.open_for(self.ball)
+
+    # ---- 批量抽号窗（长按 3 秒）----
+    def open_batch(self):
+        if self.block_ball() or not self.ready:
+            return
+        if self.card.is_open:
+            self.card.close()          # 卡片淡出与批量窗展开同时进行
+        self.hide_toast()
+        self.batch.open_for(self.ball)
+
+    def close_batch(self, instant: bool = False):
+        if self.batch.is_open or self.batch.isVisible():
+            self.batch.close(instant=instant)
 
     # ---- 抽号落盘（唯一入口，主界面与悬浮球共用）----
     def record_draw(self, num: int, name: str) -> int:
@@ -1846,6 +1913,7 @@ class FloatDock(QObject):
             pass
 
     def retranslate(self):
+        self.batch.retranslate()
         if self.tray:
             self.tray.setToolTip(t("app_title"))
         for act, key in ((self.act_open, "tray_open"),

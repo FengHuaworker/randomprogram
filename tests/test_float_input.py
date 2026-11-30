@@ -91,15 +91,17 @@ def main():
         dock.overlay.stop_now()
         pump(app, 260)
 
-        # 4) 长按拖动：按住 420ms 后移动，松手吸附到边缘
+        # 4) 拖动：按住后移动超过阈值即进入拖拽（长按 3 秒另有用途，见
+        #    test_float_batch.py：按住不动才是批量窗）
         start_pos = ball.pos()
         QTest.mousePress(ball, Qt.LeftButton, Qt.NoModifier, center)
-        pump(app, 430)
-        check("长按进入拖拽", ball._dragging)
+        pump(app, 120)
         gp = ball.mapToGlobal(center) + QPoint(0, 90)
         ev = move_event(ball, QPoint(center.x(), center.y() + 90), gp)
         ball.mouseMoveEvent(ev)
         pump(app, 60)
+        check("移动超过阈值进入拖拽", ball._dragging)
+        check("拖动时批量进度已取消", ball.get_batch_t() < 0.01)
         moved_y = ball.y()
         check("拖拽确实移动了窗口", abs(moved_y - start_pos.y()) > 40,
               f"{start_pos.y()} -> {moved_y}")

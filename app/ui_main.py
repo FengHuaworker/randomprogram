@@ -20,7 +20,8 @@ from .app_data import ClassManager, ClassStore, MODE_ADVANCED
 from .theme import COLORS
 from .lang import t, set_lang
 from .ui_widgets import (make_button, ask, inform, Badge,
-                         NavBar, snack, enable_touch_view, hairline, IconButton, IconGlyph)
+                         NavBar, snack, enable_touch_view, hairline, IconButton,
+                         IconGlyph, signature_label)
 from .ui_pages import DrawPage, HistoryPage, StatsPage, ConfigPage, ShieldPage
 from .ui_dialogs import ClassNameDialog, SetupWizard, AppSettingsDialog
 
@@ -122,6 +123,12 @@ class MainWindow(QMainWindow):
         tb.addWidget(self.btn_more)
 
         tb.addStretch(1)
+
+        # 顶栏右侧的签名（艺术字，随包字体；不抢视线，只做落款）
+        self.signature = signature_label(topbar, 24, COLORS["ink_soft"])
+        self.signature.setMinimumWidth(96)
+        tb.addWidget(self.signature)
+        tb.addSpacing(14)
 
         self.mode_badge = QLabel()
         self.mode_badge.setObjectName("ModeBadge")

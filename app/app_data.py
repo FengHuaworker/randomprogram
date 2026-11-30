@@ -84,6 +84,10 @@ def safe_name(name: str) -> str:
     return name or "未命名班级"
 
 
+# 项目主页：设置弹窗里可点开（源码、Release、更新说明都在这里）
+PROJECT_URL = "https://github.com/FengHuaworker/randomprogram"
+
+
 def safe_filename(name: str) -> str:
     return _ILLEGAL_NAME_CHARS.sub("_", (name or "班级")).strip() or "班级"
 
