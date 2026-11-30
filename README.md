@@ -224,7 +224,8 @@ random-picker/
 ## 更新日志
 
 - **v1.3.0（2026-11-30）**：悬浮球长按 3 秒 → 批量抽号小窗（横向齿轮选人数）；
-  设置里加 GitHub 项目地址；顶栏 / 迷你卡 / 批量窗加 `LUCKY DRAW · BY YERINWORKER` 两行落款；页面切换取消整体淡入。
+  设置里加 GitHub 项目地址；顶栏 / 迷你卡 / 批量窗加 `LUCKY DRAW · BY YERINWORKER` 两行落款；
+  页面切换取消整体淡入。详见 [v1.3.0 Release](https://github.com/FengHuaworker/randomprogram/releases/tag/v1.3.0)。
 - **v1.2.0（2026-11-27）**：悬浮球 + 托盘常驻；全屏抽号层去掉白底；抽号记录统一；
   修切页残影、启动被配置向导阻塞、表头错位。详见 [v1.2.0 Release](https://github.com/FengHuaworker/randomprogram/releases/tag/v1.2.0)。
 - **v1.1.0（2026-11-17）**：管理员密码改为用户自设；修弹窗「抽搐」的两个根因。
