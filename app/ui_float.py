@@ -501,6 +501,15 @@ class BallWindow(QWidget):
             return
         if self.dock.block_ball():
             return
+        # 入场/吸附动画还在跑时按下：先停掉，否则动画每帧都会把 pos 写回去，
+        # 拖动看起来「拖不动」（测试里表现为按了、也进了拖拽态，但窗口没动）。
+        for anim in (getattr(self, "_anim", None),
+                     getattr(self, "_snap_anim", None)):
+            if anim is not None:
+                try:
+                    anim.stop()
+                except Exception:
+                    pass
         self._pressing = True
         self._dragging = False
         self._suppress_click = False

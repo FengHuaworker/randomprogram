@@ -53,7 +53,7 @@ class MainWindow(QMainWindow):
         self.cfg: dict = {}
         self.float_dock = None        # 由 app.main 在构造后注入（托盘 + 悬浮球）
         self._force_quit = False
-        self.setWindowTitle(t("app_title"))
+        self.setWindowTitle(self._window_title())
         self._build()
         self._bind()
 
@@ -445,11 +445,19 @@ class MainWindow(QMainWindow):
             return True
         return False
 
+    @staticmethod
+    def _window_title() -> str:
+        """窗口标题：随机抽号 By YerinWorker（英文界面则 Lucky Draw By YerinWorker）。
+
+        落款是品牌，不随语言翻译；任务栏 / Alt-Tab 看到的也是这一行。
+        """
+        return f'{t("app_title")} By YerinWorker'
+
     # ------------------------------------------------------ 语言
     def apply_lang(self, code: str | None = None):
         if code:
             set_lang(code)
-        self.setWindowTitle(t("app_title"))
+        self.setWindowTitle(self._window_title())
         self.title_lab.setText(t("app_title"))
         self.btn_new.setText(t("btn_new_class"))
         self.btn_rename.setText(t("btn_rename_class"))
