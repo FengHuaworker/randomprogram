@@ -13,7 +13,7 @@
 
 ## 下载与升级
 
-到 **[Releases](https://github.com/FengHuaworker/randomprogram/releases)** 下载 `RandomPicker_Motion_v1.3.0.exe`，双击运行，无需安装、
+到 **[Releases](https://github.com/FengHuaworker/randomprogram/releases)** 下载 `RandomPicker_Motion_v1.3.1.exe`，双击运行，无需安装、
 无需 Python 环境。附件名用英文是因为 GitHub 上传接口不接受中文文件名，程序本身完全中文。
 
 - 单文件打包，首次启动有 1～3 秒解包时间。
@@ -227,6 +227,9 @@ random-picker/
 
 ## 更新日志
 
+- **v1.3.1（2026-12-01）**：批量抽号改走全屏动画（号码一起滚、逐个落定，点任意处收起）；
+  单抽起手在压暗 10% 时就开始滚，不再干等压暗走完。详见
+  [v1.3.1 Release](https://github.com/FengHuaworker/randomprogram/releases/tag/v1.3.1)。
 - **v1.3.0（2026-11-30）**：悬浮球长按 3 秒 → 批量抽号小窗（横向齿轮选人数）；
   设置里加 GitHub 项目地址；顶栏 / 迷你卡 / 批量窗加 `LUCKY DRAW · BY YERINWORKER` 两行落款；
   页面切换取消整体淡入。详见 [v1.3.0 Release](https://github.com/FengHuaworker/randomprogram/releases/tag/v1.3.0)。
