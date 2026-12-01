@@ -154,12 +154,18 @@ def main():
         before = len(st.round_list())
         dock.batch.wheel.setValue(3)
         dock.batch._draw()
-        pump(app, 200)
+        pump(app, 140)
+        check("批量抽号走全屏层", dock.overlay.active)
+        check("批量窗让位并收起", not dock.batch.is_open)
+        check("全屏层拿到 3 个格", len(dock.overlay._cells) == 3,
+              str(len(dock.overlay._cells)))
+        pump(app, 1800)          # 0.62 + 2×0.075 + 0.30 ≈ 1.07s 落定
         after = len(st.round_list())
         check("一次写进 3 条记录", after - before == 3, f"{before}->{after}")
-        check("结果页收起滚轮", not dock.batch.wheel.isVisible())
-        check("结果条数正确", len(dock.batch._picks) == 3)
-        check("结果态", dock.batch._state == "result")
+        check("落定后仍停留可看结果", dock.overlay.active)
+        dock.overlay.fade_out_now()
+        pump(app, 800)
+        check("点一下淡出并关闭", not dock.overlay.active)
         check("主界面读到的条数一致",
               len(win.store.round_list()) == after,
               f"{len(win.store.round_list())} vs {after}")

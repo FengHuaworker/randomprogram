@@ -428,20 +428,12 @@ class BatchCard(QWidget):
             self.dock.toast(t("float_pool_empty"))
             return
         want = min(max(1, self.wheel.value()), len(pool))
-        picks = random.sample(pool, want)
-        win = self.dock.win
-        anti = bool(win.cfg.get("anti_dup_enabled", True))
-        try:
-            win.store.record_draws(
-                [{"num": int(p.get("num", 0)), "name": str(p.get("name", "") or "")}
-                 for p in picks],
-                win.cfg.get("mode", "simple"), anti_dup=anti)
-        except Exception:
-            pass
-        self.show_result(picks)
-        QTimer.singleShot(80, win.notify_external_draw)
-        # 抽完本轮可能空了：交给 dock 走与主界面一致的自动重置
-        self.dock._schedule_auto_reset(win.store)
+        picks = [
+            {"num": int(p.get("num", 0)), "name": str(p.get("name", "") or "")}
+            for p in random.sample(pool, want)
+        ]
+        # 交给全屏层：号码一起乱滚 → 一格一格落定 → 落盘
+        self.dock.overlay.play_batch(picks)
 
     # ---- 鼠标 ----
     def _hit_btn(self, pos: QPointF) -> bool:

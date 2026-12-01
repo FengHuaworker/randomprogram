@@ -1229,6 +1229,11 @@ class DimOverlay(QWidget):
         self.footer = ""
         self.footer_t = 0.0
         self.fade = 1.0
+        # 批量模式：每个号码一个格子（num/prev/name/t/name_t/rolling）
+        self.batch = False
+        self.cells: list[dict] = []
+        self.hint_t = 0.0
+        self.owner = None
 
     def set_state(self, **kw):
         changed = False
@@ -1238,6 +1243,103 @@ class DimOverlay(QWidget):
                 changed = True
         if changed:
             self.update()
+
+    def mousePressEvent(self, e):
+        # 批量结果停留时，点一下就收起（单抽仍然自动走完）
+        if self.batch and self.owner is not None and e.button() == Qt.LeftButton:
+            self.owner.fade_out_now()
+            return
+        super().mousePressEvent(e)
+
+    def _paint_batch(self, p: QPainter, w: int, h: int, c: QPointF):
+        cells = self.cells
+        n = len(cells)
+        if n <= 0:
+            return
+        if n <= 3:
+            cols, rows = n, 1
+        elif n <= 6:
+            cols, rows = 3, 2
+        else:
+            cols, rows = 5, 2
+        gap_x, gap_y = 30.0, 40.0
+        cw = min(236.0, max(120.0, (w - 260.0) / cols - gap_x))
+        ch = 128.0
+        gw = cols * cw + (cols - 1) * gap_x
+        gh = rows * ch + (rows - 1) * gap_y
+        x0 = c.x() - gw / 2
+        y0 = c.y() - gh / 2 + 6
+
+        # 栏目标记 + 一道短横
+        p.setFont(_font(11.5, 500, 5.6))
+        p.setPen(QColor(COLORS["primary_container"]))
+        p.drawText(QRectF(0, y0 - 88, w, 22), Qt.AlignCenter,
+                   t("batch_reveal_title"))
+        p.setPen(QPen(QColor(207, 228, 247, 110), 1.0))
+        p.drawLine(QPointF(c.x() - 22, y0 - 104),
+                   QPointF(c.x() + 22, y0 - 104))
+
+        px_big = 118 if cols <= 3 else 86
+        px_small = 96 if cols <= 3 else 70
+        for i, cell in enumerate(cells):
+            r, col = divmod(i, cols)
+            cx = x0 + col * (cw + gap_x)
+            cy = y0 + r * (ch + gap_y)
+            rect = QRectF(cx, cy, cw, ch - 40)
+            tr = _clamp(cell.get("t", 1.0), 0.0, 1.0)
+            rolling = bool(cell.get("rolling"))
+            num = str(cell.get("num", ""))
+            prev = str(cell.get("prev", ""))
+
+            if rolling:
+                p.setFont(_font(px_small, 500))
+                ghost = QColor(207, 228, 247)
+                ghost.setAlphaF(0.10)
+                p.setPen(ghost)
+                p.drawText(rect.translated(0, -13), Qt.AlignCenter, num)
+                p.drawText(rect.translated(0, 13), Qt.AlignCenter, num)
+                p.setPen(QColor(226, 235, 246, 180))
+                p.drawText(rect, Qt.AlignCenter, num)
+            elif tr < 0.999 and prev and prev != num:
+                p.setFont(_font(px_big, 600))
+                hh = rect.height() * 0.55
+                a1 = QColor("#F7F9FC")
+                a1.setAlphaF(1.0 - tr)
+                p.setPen(a1)
+                p.drawText(rect.translated(0, -tr * hh), Qt.AlignCenter, prev)
+                a2 = QColor("#F7F9FC")
+                a2.setAlphaF(tr)
+                p.setPen(a2)
+                p.drawText(rect.translated(0, (1.0 - tr) * hh),
+                           Qt.AlignCenter, num)
+            else:
+                p.setFont(_font(px_big, 600))
+                p.setPen(QColor("#F7F9FC"))
+                p.drawText(rect, Qt.AlignCenter, num)
+
+            name_t = _clamp(cell.get("name_t", 0.0), 0.0, 1.0)
+            if name_t > 0.02 and cell.get("name"):
+                nc = QColor("#E8EDF4")
+                nc.setAlphaF(name_t)
+                p.setPen(nc)
+                p.setFont(_font(21, 400, 2.4))
+                p.drawText(QRectF(cx, cy + ch - 44, cw, 30),
+                           Qt.AlignCenter, str(cell["name"]))
+
+        fc = QColor(COLORS["outline_variant"])
+        fc.setAlphaF(_clamp(self.footer_t, 0.0, 1.0))
+        p.setPen(fc)
+        p.setFont(_font(10.5, 400, 2.0))
+        p.drawText(QRectF(0, y0 + gh + 52, w, 20), Qt.AlignCenter, self.footer)
+
+        if self.hint_t > 0.01:
+            # 暗场上的提示不能用浅色界面里的 outline（深灰），几乎看不见
+            hc = QColor(COLORS["primary_container"])
+            hc.setAlphaF(0.72 * _clamp(self.hint_t, 0.0, 1.0))
+            p.setPen(hc)
+            p.setFont(_font(10, 400, 2.4))
+            p.drawText(QRectF(0, y0 + gh + 80, w, 20), Qt.AlignCenter,
+                       t("overlay_again"))
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -1269,6 +1371,28 @@ class DimOverlay(QWidget):
             return
 
         c = QPointF(w / 2, h / 2)
+
+        if self.batch:
+            if self.dim > 0.01:
+                p.fillRect(self.rect(),
+                           QColor(6, 9, 13, int(78 * self.dim)))
+                spot = QRadialGradient(QPointF(w / 2, h / 2),
+                                       max(w, h) * 0.55)
+                spot.setColorAt(0.0, QColor(4, 6, 10, int(96 * self.dim)))
+                spot.setColorAt(0.70, QColor(4, 6, 10, int(28 * self.dim)))
+                spot.setColorAt(1.0, QColor(4, 6, 10, 0))
+                p.fillRect(self.rect(), QBrush(spot))
+            p.save()
+            p.setOpacity(self.alpha)
+            sc = 0.972 + 0.028 * self.panel_in
+            p.translate(c)
+            p.scale(sc, sc)
+            p.translate(-c)
+            p.translate(0, (1.0 - self.panel_in) * 10)
+            self._paint_batch(p, w, h, c)
+            p.restore()
+            p.end()
+            return
 
         # 落定光环：直接铺在暗场上，不裁进任何卡片
         if self.halo > 0.001:
@@ -1367,8 +1491,10 @@ class ScreenDraw(QObject):
     """所有屏幕一起压暗；目标屏出示结果卡。"""
 
     T_DIM_IN = 0.28
-    T_PANEL = 0.06
-    T_ROLL = 0.24
+    # 号码不再等压暗走完才动：0.10s 就开始滚，压暗与滚动叠着走。
+    # 滚动的节奏（T_SLOW / T_SETTLE）一点没动——缩短的是「等待」，不是动画。
+    T_PANEL = 0.02
+    T_ROLL = 0.10
     T_SLOW = 1.26
     T_SETTLE = 1.58
     T_SETTLE_DUR = 0.40
@@ -1393,6 +1519,15 @@ class ScreenDraw(QObject):
         self._prev = ""
         self._settled = False
         self._record_n = 0
+        self._mode = "single"      # single / batch
+        self._picks: list[dict] = []
+        self._cells: list[dict] = []
+        self._recorded = False
+        self._hold_end = 0.0
+        self.T_SC = 0.62           # 批量：一起乱滚到这一刻
+        self.T_STEP = 0.075        # 批量：相邻两格落定的间隔
+        self.T_CELL = 0.30         # 批量：单格落定动画时长
+        self.T_FOOT = 0.0
         self._timer = QTimer(self)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._tick)
@@ -1411,10 +1546,16 @@ class ScreenDraw(QObject):
         if self.active:
             self.stop_now(quiet=True)
 
+        self._mode = "single"
         self._store, self._cfg = store, cfg
         self._pool = list(snap["pool"])
         self._result = random.choice(self._pool)
-        self._cur = _fmt_num(int(self._result.get("num", 0)))
+        # 起手先显示一个随机号，别把答案提前亮在压暗的第一帧
+        first = self._result
+        if len(self._pool) > 1:
+            while first is self._result:
+                first = random.choice(self._pool)
+        self._cur = _fmt_num(int(first.get("num", 0)))
         self._prev = self._cur
         self._settled = False
         self._record_n = len(store.round_list())
@@ -1441,6 +1582,76 @@ class ScreenDraw(QObject):
         self._apply(0.0)
         return True
 
+    def play_batch(self, picks: list[dict]) -> bool:
+        """批量抽号：全屏压暗 + 号码一起乱滚，再一格一格落定。
+
+        与单抽共用同一套压暗层，只是内容换成网格；卡片在这之前先淡出，
+        两段动画叠着走，不会先黑一下再出现。
+        """
+        win = self.dock.win
+        store, cfg = win.store, win.cfg
+        if store is None or not cfg:
+            self.dock.toast(t("float_not_ready"))
+            return False
+        if not picks:
+            self.dock.toast(t("float_pool_empty"))
+            return False
+        if self.active:
+            self.stop_now(quiet=True)
+
+        self._mode = "batch"
+        self._store, self._cfg = store, cfg
+        snap = store.pool_snapshot(cfg)
+        self._pool = list(snap["pool"]) or list(picks)
+        self._picks = [
+            {"num": int(p.get("num", 0)), "name": str(p.get("name", "") or "")}
+            for p in picks
+        ]
+        self._recorded = False
+        self._record_n = len(store.round_list())
+
+        n = len(self._picks)
+        last = self.T_SC + (n - 1) * self.T_STEP + self.T_CELL
+        self.T_FOOT = last + 0.26
+        self._hold_end = self.T_FOOT + 0.55 + 2.45
+        self._cells = [
+            {"num": _fmt_num(p["num"]), "prev": "", "name": p["name"],
+             "t": 0.0, "name_t": 0.0, "rolling": True}
+            for p in self._picks
+        ]
+        self._t0 = time.perf_counter()
+        self._last_roll = 0.0
+
+        self.dock.ball.hide_out(animate=True)
+        self.dock.batch.close()        # 卡片淡出与压暗同时进行
+        self.dock.hide_toast()
+
+        self.wins = []
+        self._content = None
+        target = self.dock.screen_at(self.dock.ball.geometry().center())
+        for scr in QGuiApplication.screens():
+            w = DimOverlay(scr)
+            w.is_content = (scr is target) or (scr == target)
+            w.batch = True
+            w.owner = self
+            if w.is_content:
+                self._content = w
+            self.wins.append(w)
+        for w in self.wins:
+            w.show()
+            w.raise_()
+        self.active = True
+        self._timer.start()
+        self._apply_batch(0.0)
+        return True
+
+    def fade_out_now(self):
+        """批量结果停留时点一下：立刻开始淡出（不跳过已看到的画面）。"""
+        if not self.active or self._mode != "batch":
+            return
+        now = time.perf_counter() - self._t0
+        self._hold_end = min(self._hold_end, max(now, self.T_FOOT))
+
     def stop_now(self, quiet: bool = False):
         self._timer.stop()
         for w in self.wins:
@@ -1456,6 +1667,9 @@ class ScreenDraw(QObject):
     # ---- 时钟 ----
     def _tick(self):
         t = time.perf_counter() - self._t0
+        if self._mode == "batch":
+            self._tick_batch(t)
+            return
         # 滚号节奏：前段快、后段慢，落定前能看清最后一个数
         if self.T_ROLL <= t < self.T_SETTLE:
             interval = 0.045 if t < self.T_SLOW else 0.085
@@ -1477,6 +1691,74 @@ class ScreenDraw(QObject):
         self._apply(t)
         if t >= self.T_HOLD_END + self.T_FADE + 0.05:
             self.stop_now()
+
+    def _tick_batch(self, t: float):
+        n = len(self._cells)
+        if n == 0:
+            return
+        # ① 乱滚：所有格子继续跳，节奏 50ms 一格
+        if t < self.T_SC and t - self._last_roll >= 0.05:
+            self._last_roll = t
+            for cell in self._cells:
+                if cell.get("rolling"):
+                    s = random.choice(self._pool)
+                    cell["prev"] = cell["num"]
+                    cell["num"] = _fmt_num(int(s.get("num", 0)))
+        # ② 落定：从左上到右下，一格接一格
+        for i, cell in enumerate(self._cells):
+            start = self.T_SC + i * self.T_STEP
+            if cell.get("rolling") and t >= start:
+                cell["rolling"] = False
+                cell["prev"] = cell["num"]
+                cell["num"] = _fmt_num(self._picks[i]["num"])
+            if not cell.get("rolling"):
+                cell["t"] = _clamp((t - start) / self.T_CELL, 0.0, 1.0)
+                cell["name_t"] = _clamp(
+                    (t - (start + self.T_CELL * 0.55)) / 0.30, 0.0, 1.0)
+        # ③ 全落定即落盘（只写一次）
+        all_done = self.T_SC + (n - 1) * self.T_STEP + self.T_CELL
+        if not self._recorded and t >= all_done:
+            self._recorded = True
+            self._save_batch()
+        self._apply_batch(t)
+        if t >= self._hold_end + self.T_FADE + 0.05:
+            self.stop_now()
+
+    def _save_batch(self):
+        if self._store is None or not self._cfg:
+            return
+        try:
+            anti = bool(self._cfg.get("anti_dup_enabled", True))
+            self._store.record_draws(
+                list(self._picks), self._cfg.get("mode", app_data.MODE_SIMPLE),
+                anti_dup=anti)
+            self._record_n = len(self._store.round_list())
+        except Exception:
+            return
+        win = self.dock.win
+        QTimer.singleShot(80, win.notify_external_draw)
+        self.dock._schedule_auto_reset(self._store)
+
+    def _apply_batch(self, sec: float):
+        if not self.active:
+            return
+        dim_in = _ease_out_cubic(sec / self.T_DIM_IN)
+        fade = 1.0 - _ease_in_cubic(_clamp(
+            (sec - self._hold_end) / self.T_FADE, 0.0, 1.0))
+        dim = dim_in * fade
+        panel = _ease_out_quint(_clamp((sec - self.T_PANEL) / 0.46, 0.0, 1.0))
+        footer_t = _clamp((sec - self.T_FOOT) / 0.40, 0.0, 1.0)
+        hint_t = _clamp((sec - (self.T_FOOT + 1.0)) / 0.40, 0.0, 1.0)
+        footer = t("batch_done_fmt", n=len(self._picks))
+        for w in self.wins:
+            if w is self._content:
+                w.set_state(dim=dim, alpha=panel * fade, panel_in=panel,
+                            cells=[dict(c) for c in self._cells],
+                            footer=footer, footer_t=footer_t, hint_t=hint_t)
+            else:
+                if abs(w.dim - dim) > 0.002:
+                    w.dim = dim
+                    w.update()
 
     def _apply(self, sec: float):
         if not self.active:

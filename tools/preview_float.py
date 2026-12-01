@@ -24,6 +24,7 @@ from PySide6.QtGui import QFontDatabase, QPixmap, QColor  # noqa: E402
 from PySide6.QtCore import QPoint  # noqa: E402
 
 from app.app_data import ClassManager, MODE_ADVANCED  # noqa: E402
+from app.lang import t  # noqa: E402
 from app import theme  # noqa: E402
 from app.ui_main import MainWindow  # noqa: E402
 from app.ui_float import FloatDock, DimOverlay  # noqa: E402
@@ -222,6 +223,40 @@ def main():
             app.processEvents()
 
             # 合成到真实主界面截图上，检查压暗后的可读性
+            try:
+                from PIL import Image
+                desk = Image.open(ROOT / "docs" / "img" / "main_draw.png")
+                desk = desk.convert("RGB").resize((1600, 900), Image.LANCZOS)
+                layer = Image.open(OUT / f"{tag}.png").convert("RGBA")
+                desk.paste(layer, (0, 0), layer)
+                desk.save(OUT / f"{tag}_on_desktop.png")
+                print("saved", f"{tag}_on_desktop.png")
+            except Exception as exc:
+                print("composite skipped:", exc)
+
+        # 批量全屏层：乱滚 / 落定
+        names = ["王小明", "李小华", "张小强", "陈雨桐", "刘一诺", "赵子豪"]
+        cells_roll = [{"num": f"{i * 3 + 2:02d}", "prev": f"{i * 3 + 5:02d}",
+                       "name": names[i], "t": 0.0, "name_t": 0.0, "rolling": True}
+                      for i in range(6)]
+        cells_done = [{"num": f"{n:02d}", "prev": "", "name": names[i],
+                       "t": 1.0, "name_t": 1.0, "rolling": False}
+                      for i, n in enumerate([5, 12, 3, 9, 1, 7])]
+        for tag, cells, ft, ht in (("overlay_batch_roll", cells_roll, 0.0, 0.0),
+                                   ("overlay_batch_done", cells_done, 1.0, 1.0)):
+            ov = DimOverlay(app.primaryScreen())
+            ov.setFixedSize(1600, 900)
+            ov.is_content = True
+            ov.batch = True
+            ov.set_state(dim=1.0, alpha=1.0, panel_in=1.0, cells=cells,
+                         footer=t("batch_done_fmt", n=6),
+                         footer_t=ft, hint_t=ht)
+            ov.show()
+            app.processEvents()
+            render(ov, OUT / f"{tag}.png", bg=None)
+            ov.hide()
+            ov.deleteLater()
+            app.processEvents()
             try:
                 from PIL import Image
                 desk = Image.open(ROOT / "docs" / "img" / "main_draw.png")
