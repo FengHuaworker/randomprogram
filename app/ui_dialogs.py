@@ -14,6 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QDateTime, QTime, QPropertyAnimation, QPoint, QSize
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QSpinBox, QTableWidget, QTableWidgetItem,
                                QListWidget, QListWidgetItem, QStackedWidget, QWidget,
@@ -26,7 +27,7 @@ from .lang import t, set_lang, get_lang
 from .theme import COLORS, serif_style, standard
 from .ui_widgets import (make_button, ask, inform, MaterialDialog,
                          AppFilePickerDialog, enable_touch_scroll, SwitchControl,
-                         ChoiceChip, SegmentedControl,
+                         ChoiceChip, SegmentedControl, NumberStepper,
                          cross_fade, swap_text, swap_stack_page, pulse_opacity,
                          reveal_widget, fade_in, stagger_fade_in,
                          signature_label)
@@ -53,7 +54,7 @@ class ClassNameDialog(MaterialDialog):
         ok.clicked.connect(self._on_ok)
         self.edit.returnPressed.connect(self._on_ok)
         self.name = ""
-        QTimer.singleShot(260, self.edit.setFocus)
+        QTimer.singleShot(260, self, self.edit.setFocus)
 
     def _on_ok(self):
         name = app_data.safe_name(self.edit.text())
@@ -837,7 +838,7 @@ class AdminPasswordDialog(MaterialDialog):
         ok = self.add_action(t("admin_ok_set") if self.first_time else t("admin_ok"),
                              role="none", primary=True)
         ok.clicked.connect(self._check)
-        QTimer.singleShot(260, self.edit.setFocus)
+        QTimer.singleShot(260, self, self.edit.setFocus)
 
     # ------------------------------------------------------------------
     def _fail(self, message: str, target: QLineEdit | None = None):
@@ -866,11 +867,13 @@ class AdminPasswordDialog(MaterialDialog):
                 self.err.setVisible(True)
                 return
             self.verified = True
+            security.unlock()
             self.accept()
             return
 
         if security.verify(self.base_dir, self.edit.text().strip()):
             self.verified = True
+            security.unlock()
             self.accept()
             return
         self._fail(t("admin_wrong"))
@@ -882,6 +885,22 @@ class AdminPasswordDialog(MaterialDialog):
         后者会被布局重排"拽回"原位，看起来就是横向突然跳一下。
         """
         m_shake(self.card, amp=10, dur=320)
+
+
+def require_admin(parent, base_dir, hint: str | None = None,
+                  title: str | None = None) -> bool:
+    """统一的管理员密码门：解锁中直接放行，否则弹密码框（未设置则引导设置）。
+
+    所有配置类操作（设置、配置页、屏蔽、名单、班级管理、重置本轮）都走这里，
+    通过一次后 10 分钟内免密，离开讲台想立刻上锁可点配置页的「立即锁定」。
+    """
+    if security.is_unlocked():
+        security.touch()
+        return True
+    dlg = AdminPasswordDialog(parent, base_dir, title=title or t("admin_config_title"),
+                              hint=hint)
+    ok = bool(dlg.exec()) and dlg.verified
+    return ok
 
 
 class AdminChangeDialog(MaterialDialog):
@@ -916,7 +935,7 @@ class AdminChangeDialog(MaterialDialog):
         self.add_action(t("dlg_cancel"), role="reject", primary=False)
         ok = self.add_action(t("admin_change_ok"), role="none", primary=True)
         ok.clicked.connect(self._check)
-        QTimer.singleShot(260, self.edit_old.setFocus)
+        QTimer.singleShot(260, self, self.edit_old.setFocus)
 
     def _fail(self, message: str, target: QLineEdit | None = None):
         self.err.setText(message)
@@ -947,6 +966,7 @@ class AdminChangeDialog(MaterialDialog):
             self.err.setVisible(True)
             return
         self.changed = True
+        security.unlock()
         self.accept()
 
 
@@ -1117,4 +1137,405 @@ class HistoryCleanupDialog(MaterialDialog):
             return
         self.deleted_count = count
         self.archive_path = path
+        self.accept()
+
+
+# ===========================================================================
+# 筛选抽号：先配性别，再按 性别 / 座号区间 / 历史抽中次数 收窄范围
+# ===========================================================================
+
+class GenderEditorDialog(MaterialDialog):
+    """配置性别。
+
+    交互：点「性别」列循环 男 → 女 → 未设置；也可选中多行后批量设置。
+    只写班级目录下的 genders.json，不动名单本身。
+    """
+
+    def __init__(self, parent, store: ClassStore, cfg: dict):
+        super().__init__(parent, t("gender_title"), card_width=620, scrim_cancel=True)
+        self.store = store
+        self.cfg = cfg
+        self.saved = False
+        self._students = store.get_students(cfg)
+        self._draft: dict[int, str] = dict(store.genders())
+
+        tip = QLabel(t("gender_hint"), self.body)
+        tip.setWordWrap(True)
+        tip.setStyleSheet(
+            f"font-size:13.5px; color:{COLORS['on_surface_variant']}; background:transparent;")
+        self.body_lay.addWidget(tip)
+
+        self.count = QLabel("", self.body)
+        self.count.setStyleSheet(
+            f"font-size:13px; color:{COLORS['primary']}; background:transparent;")
+        self.body_lay.addWidget(self.count)
+
+        self.table = QTableWidget(len(self._students), 3, self.body)
+        self.table.setHorizontalHeaderLabels(
+            [t("gender_col_num"), t("gender_col_name"), t("gender_col_gender")])
+        header = self.table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        header.setSectionResizeMode(0, QHeaderView.Fixed)
+        header.setSectionResizeMode(1, QHeaderView.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.Fixed)
+        self.table.setColumnWidth(0, 78)
+        self.table.setColumnWidth(2, 132)
+        self.table.verticalHeader().setDefaultSectionSize(46)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.table.setShowGrid(False)
+        self.table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.table.setFrameShape(QFrame.NoFrame)
+        self.table.viewport().setAutoFillBackground(False)
+        self.table.viewport().setStyleSheet("background:transparent;")
+        enable_touch_scroll(self.table)
+        self.table.setFixedHeight(360)
+        self.table.cellClicked.connect(self._on_cell)
+        self.body_lay.addWidget(self.table)
+
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        self.btn_all = make_button(t("gender_select_all"), "text", min_height=44)
+        self.btn_all.clicked.connect(self.table.selectAll)
+        self.btn_male = make_button(t("gender_set_male"), "", min_height=44)
+        self.btn_female = make_button(t("gender_set_female"), "ghost", min_height=44)
+        self.btn_clear = make_button(t("gender_clear"), "ghost", min_height=44)
+        self.btn_male.clicked.connect(lambda: self._apply_selected(app_data.GENDER_MALE))
+        self.btn_female.clicked.connect(lambda: self._apply_selected(app_data.GENDER_FEMALE))
+        self.btn_clear.clicked.connect(lambda: self._apply_selected(""))
+        bar.addWidget(self.btn_all)
+        bar.addWidget(self.btn_male)
+        bar.addWidget(self.btn_female)
+        bar.addWidget(self.btn_clear)
+        bar.addStretch(1)
+        self.body_lay.addLayout(bar)
+
+        sel_hint = QLabel(t("gender_bulk_hint"), self.body)
+        sel_hint.setWordWrap(True)
+        sel_hint.setStyleSheet(
+            f"font-size:12px; color:{COLORS['ink_faint']}; background:transparent;")
+        self.body_lay.addWidget(sel_hint)
+
+        self.add_action(t("dlg_cancel"), role="reject", primary=False)
+        ok = self.add_action(t("dlg_ok"), role="none", primary=True)
+        ok.clicked.connect(self._save)
+
+        self._rebuild()
+
+    # ------------------------------------------------------------------
+    def _gtext(self, g: str) -> str:
+        if g == app_data.GENDER_MALE:
+            return t("gender_male")
+        if g == app_data.GENDER_FEMALE:
+            return t("gender_female")
+        return t("gender_unset")
+
+    def _gcolor(self, g: str) -> str:
+        if g == app_data.GENDER_MALE:
+            return COLORS["primary"]
+        if g == app_data.GENDER_FEMALE:
+            return COLORS["tertiary"]
+        return COLORS["outline"]
+
+    def _rebuild(self):
+        for r, s in enumerate(self._students):
+            num, name = s["num"], s.get("name", "")
+            c0 = QTableWidgetItem(f"{num:02d}")
+            c1 = QTableWidgetItem(name or t("unnamed"))
+            c2 = QTableWidgetItem(self._gtext(self._draft.get(num, "")))
+            c2.setForeground(QColor(self._gcolor(self._draft.get(num, ""))))
+            c2.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            self.table.setItem(r, 0, c0)
+            self.table.setItem(r, 1, c1)
+            self.table.setItem(r, 2, c2)
+        self._refresh_count()
+
+    def _refresh_count(self):
+        m = sum(1 for v in self._draft.values() if v == app_data.GENDER_MALE)
+        f = sum(1 for v in self._draft.values() if v == app_data.GENDER_FEMALE)
+        total = len(self._students)
+        self.count.setText(t("gender_count_fmt", n=min(total, m + f), total=total, m=m, f=f))
+
+    def _on_cell(self, row: int, col: int):
+        """点「性别」列循环 男 → 女 → 未设置；点其他列只是选中。"""
+        if col != 2 or not (0 <= row < len(self._students)):
+            return
+        num = self._students[row]["num"]
+        cur = self._draft.get(num, "")
+        nxt = {app_data.GENDER_MALE: app_data.GENDER_FEMALE,
+               app_data.GENDER_FEMALE: ""}.get(cur, app_data.GENDER_MALE)
+        if nxt:
+            self._draft[num] = nxt
+        else:
+            self._draft.pop(num, None)
+        item = self.table.item(row, 2)
+        item.setText(self._gtext(nxt))
+        item.setForeground(QColor(self._gcolor(nxt)))
+        m_bounce(item and self.table, s=0.995, dur=260)
+        self._refresh_count()
+
+    def _apply_selected(self, g: str):
+        rows = sorted({i.row() for i in self.table.selectedItems()})
+        if not rows:
+            inform(self, t("gender_title"), t("gender_pick_first"), warn=True)
+            return
+        for r in rows:
+            if not (0 <= r < len(self._students)):
+                continue
+            num = self._students[r]["num"]
+            if g:
+                self._draft[num] = g
+            else:
+                self._draft.pop(num, None)
+            item = self.table.item(r, 2)
+            item.setText(self._gtext(g))
+            item.setForeground(QColor(self._gcolor(g)))
+        self._refresh_count()
+
+    def _save(self):
+        self.store.set_genders(self._draft)
+        self.saved = True
+        self.accept()
+
+
+class FilterDrawDialog(MaterialDialog):
+    """筛选抽号：性别 + 座号区间 + 历史抽中次数 → 预览可抽人数 → 抽取 1~N 人。
+
+    性别筛选必须先把全班性别配好（配置展示 → 筛选设置），否则男生/女生
+    两项不可点，并给出「去配置」入口。
+    """
+
+    def __init__(self, parent, store: ClassStore, cfg: dict):
+        super().__init__(parent, t("filter_title"), card_width=620, scrim_cancel=True)
+        self.store = store
+        self.cfg = cfg
+        self.result: dict | None = None
+        self._students = store.get_students(cfg)
+        self._total = max(1, len(self._students))
+        self._gender = ""
+        self._drawn_mode = "all"
+        self._pool_n = 0
+
+        # 小窗（686x600）也尽量一屏放下：收紧行距，提示压成一行
+        self.body_lay.setSpacing(10)
+        tip = QLabel(t("filter_hint"), self.body)
+        tip.setWordWrap(True)
+        tip.setStyleSheet(
+            f"font-size:13.5px; color:{COLORS['on_surface_variant']}; background:transparent;")
+        self.body_lay.addWidget(tip)
+
+        # ---- 性别未配置提示 ----
+        self.notice = QWidget(self.body)
+        nl = QHBoxLayout(self.notice)
+        nl.setContentsMargins(0, 0, 0, 0)
+        nl.setSpacing(10)
+        self.notice_lab = QLabel("", self.notice)
+        self.notice_lab.setWordWrap(True)
+        self.notice_lab.setStyleSheet(
+            f"font-size:12.5px; color:{COLORS['camel']}; background:transparent;")
+        self.btn_go_gender = make_button(t("filter_go_config"), "tonal", min_height=40)
+        self.btn_go_gender.clicked.connect(self._edit_genders)
+        nl.addWidget(self.notice_lab, 1)
+        nl.addWidget(self.btn_go_gender)
+        self.body_lay.addWidget(self.notice)
+
+        # ---- 性别 ----
+        self.body_lay.addWidget(self._sec(t("filter_gender")))
+        self.g_chips: dict[str, ChoiceChip] = {}
+        grow = QHBoxLayout()
+        grow.setSpacing(8)
+        for key, label in (("", t("filter_all")), (app_data.GENDER_MALE, t("filter_male")),
+                           (app_data.GENDER_FEMALE, t("filter_female"))):
+            c = ChoiceChip(label, key == "", self.body)
+            c.clicked.connect(lambda _=False, k=key: self._pick_gender(k))
+            self.g_chips[key] = c
+            grow.addWidget(c)
+        grow.addStretch(1)
+        self.body_lay.addLayout(grow)
+
+        # ---- 座号区间 ----
+        self.body_lay.addWidget(self._sec(t("filter_range")))
+        rrow = QHBoxLayout()
+        rrow.setSpacing(8)
+        self.range_lab = QLabel(t("filter_range_all"), self.body)
+        self.range_lab.setStyleSheet(
+            f"font-size:13px; color:{COLORS['on_surface_variant']}; background:transparent;")
+        self.sw_range = SwitchControl(True)          # True = 不限座号
+        self.sp_lo = self._num_spin(1)
+        self.sp_hi = self._num_spin(self._total)
+        self.sp_hi.setValue(self._total)
+        self.range_word = QLabel(t("filter_to"), self.body)
+        self.range_word.setStyleSheet(
+            f"font-size:13px; color:{COLORS['on_surface_variant']}; background:transparent;")
+        rrow.addWidget(self.range_lab)
+        rrow.addWidget(self.sw_range)
+        rrow.addSpacing(6)
+        rrow.addWidget(self.sp_lo)
+        rrow.addWidget(self.range_word)
+        rrow.addWidget(self.sp_hi)
+        rrow.addStretch(1)
+        self.body_lay.addLayout(rrow)
+        self.sw_range.toggled.connect(self._on_range_toggle)
+
+        # ---- 历史抽中次数 ----
+        self.body_lay.addWidget(self._sec(t("filter_drawn")))
+        drow = QHBoxLayout()
+        drow.setSpacing(8)
+        self.d_chips: dict[str, ChoiceChip] = {}
+        for key, label in (("all", t("filter_drawn_all")), ("never", t("filter_drawn_never")),
+                           ("max", t("filter_drawn_max_any"))):
+            c = ChoiceChip(label, key == "all", self.body)
+            c.clicked.connect(lambda _=False, k=key: self._pick_drawn(k))
+            self.d_chips[key] = c
+            drow.addWidget(c)
+        self.sp_drawn = self._num_spin(0, suffix=t("filter_times_suffix"))
+        self.sp_drawn.setValue(3)
+        self.sp_drawn.setFixedWidth(110)
+        self.sp_drawn.setVisible(False)
+        drow.addWidget(self.sp_drawn)
+        drow.addStretch(1)
+        self.body_lay.addLayout(drow)
+
+        # ---- 预览 + 人数 ----
+        self.preview = QLabel("", self.body)
+        self.preview.setWordWrap(True)
+        self.preview.setStyleSheet(
+            f"font-size:13px; color:{COLORS['on_surface_variant']}; background:transparent;")
+        self.body_lay.addWidget(self.preview)
+
+        crow = QHBoxLayout()
+        crow.setSpacing(10)
+        pick_lab = QLabel(t("filter_pick_count"), self.body)
+        pick_lab.setStyleSheet(
+            f"font-size:13px; color:{COLORS['on_surface_variant']}; background:transparent;")
+        self.stepper = NumberStepper(1, 1, 1, self.body)
+        self.stepper.valueChanged.connect(lambda n: self._sync_start())
+        crow.addWidget(pick_lab)
+        crow.addWidget(self.stepper)
+        crow.addStretch(1)
+        self.body_lay.addLayout(crow)
+
+        self.add_action(t("dlg_cancel"), role="reject", primary=False)
+        self.btn_start = self.add_action(t("filter_start_n", n=1), role="none", primary=True)
+        self.btn_start.clicked.connect(self._start)
+
+        self.sp_lo.valueChanged.connect(lambda _: self._refresh())
+        self.sp_hi.valueChanged.connect(lambda _: self._refresh())
+        self.sp_drawn.valueChanged.connect(lambda _: self._refresh())
+        self._refresh_gender_state()
+        self._on_range_toggle(self.sw_range.isChecked())
+        self._refresh()
+
+    # ------------------------------------------------------------------
+    def _sec(self, text: str) -> QLabel:
+        lab = QLabel(text, self.body)
+        lab.setStyleSheet(
+            serif_style(16, COLORS["ink"], 600) + "; background:transparent;")
+        return lab
+
+    def _num_spin(self, value: int, suffix: str = "") -> QSpinBox:
+        sp = QSpinBox(self.body)
+        sp.setRange(0 if suffix else 1, max(1, self._total))
+        sp.setValue(value)
+        if suffix:
+            sp.setSuffix(" " + suffix)
+        else:
+            sp.setSuffix(" " + t("filter_num_suffix"))
+        sp.setMinimumHeight(48)
+        sp.setFixedWidth(110 if not suffix else 110)
+        return sp
+
+    def _on_range_toggle(self, unlimited: bool):
+        # SwitchControl(True) = 不限座号；关掉才按区间筛
+        self.sp_lo.setEnabled(not unlimited)
+        self.sp_hi.setEnabled(not unlimited)
+        self.range_word.setEnabled(not unlimited)
+        self._refresh()
+
+    def _pick_gender(self, key: str):
+        if key and not self._gender_ready():
+            return
+        self._gender = key
+        for k, chip in self.g_chips.items():
+            chip.blockSignals(True)
+            chip.setChecked(k == key)
+            chip.blockSignals(False)
+        self._refresh()
+
+    def _pick_drawn(self, key: str):
+        self._drawn_mode = key
+        for k, chip in self.d_chips.items():
+            chip.blockSignals(True)
+            chip.setChecked(k == key)
+            chip.blockSignals(False)
+        self.sp_drawn.setVisible(key == "max")
+        self._refresh()
+
+    def _gender_ready(self) -> bool:
+        return self.store.gender_ready(self._students)
+
+    def _refresh_gender_state(self):
+        ready = self._gender_ready()
+        summ = self.store.gender_summary(self._students)
+        for key in (app_data.GENDER_MALE, app_data.GENDER_FEMALE):
+            self.g_chips[key].setEnabled(ready)
+        self.notice.setVisible(not ready)
+        if not ready:
+            self.notice_lab.setText(
+                t("filter_gender_unset_fmt", n=summ["configured"], total=summ["total"]))
+            if self._gender:
+                self._gender = ""
+                self.g_chips[""].setChecked(True)
+                for k in (app_data.GENDER_MALE, app_data.GENDER_FEMALE):
+                    self.g_chips[k].setChecked(False)
+
+    def _edit_genders(self):
+        if not require_admin(self, self.store.base_dir, hint=t("admin_gender_hint")):
+            return
+        dlg = GenderEditorDialog(self, self.store, self.cfg)
+        if dlg.exec() and dlg.saved:
+            self._students = self.store.get_students(self.cfg)
+            self._refresh_gender_state()
+            self._refresh()
+
+    def _collect_filter(self) -> dict:
+        f: dict = {"gender": self._gender}
+        if not self.sw_range.isChecked():
+            lo, hi = self.sp_lo.value(), self.sp_hi.value()
+            if lo > hi:
+                lo, hi = hi, lo
+            f["num_min"], f["num_max"] = lo, hi
+        if self._drawn_mode == "never":
+            f["max_drawn"] = 0
+        elif self._drawn_mode == "max":
+            f["max_drawn"] = self.sp_drawn.value()
+        return f
+
+    def _refresh(self):
+        flt = self._collect_filter()
+        snap = self.store.pool_snapshot(self.cfg, flt)
+        cand, pool = len(snap["candidates"]), len(snap["pool"])
+        self._pool_n = pool
+        self.preview.setText(t("filter_preview_fmt", c=cand, p=pool))
+        self.preview.setStyleSheet(
+            f"font-size:13px; background:transparent; color:"
+            f"{COLORS['error'] if pool == 0 else COLORS['on_surface_variant']};")
+        self.stepper.setMaximum(max(1, pool))
+        if self.stepper.value() > max(1, pool):
+            self.stepper.setValue(max(1, pool))
+        self.btn_start.setEnabled(pool > 0)
+        self._sync_start()
+
+    def _sync_start(self):
+        n = self.stepper.value()
+        self.btn_start.setText(t("filter_start_n", n=n))
+
+    def _start(self):
+        if self._pool_n <= 0:
+            inform(self, t("filter_title"), t("filter_empty"), warn=True)
+            return
+        self.result = {"filter": self._collect_filter(),
+                       "want": min(self.stepper.value(), self._pool_n)}
         self.accept()

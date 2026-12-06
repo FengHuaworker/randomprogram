@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushB
                                QScrollArea, QGridLayout, QFrame,
                                QAbstractItemView, QHeaderView, QSizePolicy, QSpacerItem)
 
-from . import app_data
+from . import app_data, security
 from .motion import (pop_in as m_pop_in, bounce as m_bounce,
                      stagger as m_stagger,
                      animate as m_animate)
@@ -340,6 +340,11 @@ class DrawPage(QWidget):
         self.btn_batch.clicked.connect(self.batch_draw)
         # 同上：只保留弹性脉冲，浮层光环去掉（避免整窗 alpha 合成）
         self.btn_batch.clicked.connect(lambda: m_bounce(self.btn_batch, s=0.90, dur=380))
+        # 筛选抽号：性别 / 座号区间 / 历史抽中次数
+        self.btn_filter = make_button(t("btn_filter_draw"), "tonal", 48)
+        self.btn_filter.setMinimumWidth(120)
+        self.btn_filter.clicked.connect(self._open_filter)
+        self.btn_filter.clicked.connect(lambda: m_bounce(self.btn_filter, s=0.90, dur=380))
 
         bh.addWidget(self.batch_kicker)
         bh.addSpacing(6)
@@ -348,6 +353,7 @@ class DrawPage(QWidget):
         for n in (3, 5, 10):
             bh.addWidget(self.chips[n])
         bh.addStretch(1)
+        bh.addWidget(self.btn_filter)
         bh.addWidget(self.btn_batch)
 
         # ---------------- 右栏 ----------------
@@ -754,6 +760,10 @@ class DrawPage(QWidget):
             if not self._maybe_auto_reset(force=True):
                 snack(self, t("snack_pool_empty"), kind="error", duration=3600)
             return
+        self._begin_roll()
+
+    def _begin_roll(self):
+        """开始滚动。调用前 self._snap / self._pool 必须已就绪。"""
         self._running = True
         self._result = None
         self.seal.hide()
@@ -863,31 +873,71 @@ class DrawPage(QWidget):
                        yes=t("batch_draw_n", n=len(self._pool)), no=t("dlg_cancel")):
                 return
         picks = random.sample(self._pool, want)
+        self._emit_batch(picks, [s["num"] for s in snap["pool"]], remember=want)
+        snack(self, t("batch_snack_fmt", n=len(picks)), kind="success", duration=2400)
+
+    def _emit_batch(self, picks: list[dict], pool_nums: list[int],
+                    remember: int | None = None):
+        """批量落盘 + 逐个揭晓（批量抽号与筛选抽号共用）。"""
         anti = bool(self.cfg.get("anti_dup_enabled", True))
         self.store.record_draws(picks, self.cfg.get("mode", MODE_SIMPLE), anti_dup=anti)
 
         self._snap = self.store.pool_snapshot(self.cfg)
         self._pool = self._snap["pool"]
-        self._prev_round_len = max(0, len(self.store.round_list()) - want)
+        self._prev_round_len = max(0, len(self.store.round_list()) - len(picks))
         self._refresh_round(full=True)
         self._refresh_pool()
         self._refresh_hint()
         self._sync_batch()
         self._refresh_counter()
 
-        self.cfg["batch_count"] = want
-        try:
-            self.store.save_config(self.cfg, durable=False)
-        except Exception:
-            pass
+        if remember:
+            # 只记住「批量抽号」选择的人数；筛选抽号不覆盖这个偏好
+            self.cfg["batch_count"] = int(remember)
+            try:
+                self.store.save_config(self.cfg, durable=False)
+            except Exception:
+                pass
 
-        overlay = BatchRevealOverlay(self.window(), picks,
-                                     [s["num"] for s in snap["pool"]])
+        overlay = BatchRevealOverlay(self.window(), picks, pool_nums)
         overlay.closed.connect(self._on_batch_closed)
         self._batch_store = self.store
         self._batch_overlay = overlay
         overlay.show(); overlay.raise_(); overlay.start()
-        snack(self, t("batch_snack_fmt", n=len(picks)), kind="success", duration=2400)
+
+    # --------------------------------------------------------- 筛选抽号
+    def _open_filter(self):
+        if not self.store:
+            return
+        from .ui_dialogs import FilterDrawDialog
+        dlg = FilterDrawDialog(self, self.store, self.cfg)
+        if dlg.exec() and dlg.result:
+            self._filtered_draw(dlg.result.get("filter") or {},
+                                int(dlg.result.get("want", 1)))
+
+    def _filtered_draw(self, flt: dict, want: int):
+        """按筛选条件抽 1 人（走大数字滚动）或 N 人（走批量揭晓）。"""
+        if not self.store:
+            return
+        if self._running:
+            self.stop_silent()
+        snap = self.store.pool_snapshot(self.cfg, flt)
+        pool = snap["pool"]
+        if not pool:
+            inform(self, t("filter_title"), t("filter_empty"), warn=True)
+            return
+        want = max(1, min(int(want), len(pool)))
+        if want == 1:
+            self._snap = snap
+            self._pool = pool
+            self._begin_roll()
+            # 筛选抽号是一次性动作：滚 1.3 秒自动定格，不用再点停止
+            QTimer.singleShot(1300, self.stop)
+            snack(self, t("filter_snack_fmt", n=1), kind="success", duration=2400)
+        else:
+            picks = random.sample(pool, want)
+            self._emit_batch(picks, [s["num"] for s in pool])
+            snack(self, t("filter_snack_fmt", n=len(picks)), kind="success", duration=2400)
 
     def _on_batch_closed(self):
         self._batch_overlay = None
@@ -976,6 +1026,7 @@ class DrawPage(QWidget):
             self.grid.addWidget(self.rail, 2, 0, 1, 2)
             self.grid.setColumnStretch(0, 1)
             self.grid.setColumnStretch(1, 0)
+        self._sync_batch_chips(wide)
         self._stretch_grid()
 
     def showEvent(self, event):
@@ -983,12 +1034,18 @@ class DrawPage(QWidget):
         self._apply_layout()
         self._stretch_grid()
 
+    def _sync_batch_chips(self, wide: bool):
+        """窄窗藏掉 3/5/10 快捷档，给「筛选抽号 / 批量抽号」让出位置。"""
+        for c in self.chips.values():
+            c.setVisible(wide)
+
     def retranslate(self):
         self.t_round.setText(t("round_title"))
         self.t_pool.setText(t("pool_title"))
         self.btn_reset.setText(t("draw_reset_round"))
         self.btn_export.setText(t("draw_export"))
         self.btn_batch.setText(t("batch_draw_n", n=self.stepper.value()))
+        self.btn_filter.setText(t("btn_filter_draw"))
         for n, c in self.chips.items():
             c.setText(t("batch_count_unit", n=n))
         self.refresh()
@@ -999,6 +1056,10 @@ class DrawPage(QWidget):
         n = len(self.store.round_list())
         if n == 0:
             snack(self, t("snack_reset_none")); return
+        from .ui_dialogs import require_admin
+        # 重置本轮会清空本轮记录：先过密码门，再问「是否重置」
+        if not require_admin(self, self.store.base_dir, hint=t("admin_reset_hint")):
+            return
         if not ask(self, t("draw_reset_round"), t("confirm_reset_fmt", n=n),
                    yes=t("dlg_reset"), no=t("dlg_cancel")):
             return
@@ -1146,9 +1207,8 @@ class HistoryPage(QWidget):
     def _manage(self):
         if not self.store:
             return
-        from .ui_dialogs import AdminPasswordDialog, HistoryCleanupDialog
-        pwd = AdminPasswordDialog(self, self.store.base_dir)
-        if not pwd.exec() or not pwd.verified:
+        from .ui_dialogs import HistoryCleanupDialog, require_admin
+        if not require_admin(self, self.store.base_dir, hint=t("admin_hint")):
             return
         dlg = HistoryCleanupDialog(self, self.store)
         if not dlg.exec():
@@ -1315,6 +1375,14 @@ class ConfigPage(QWidget):
         hrow.addWidget(_page_kicker("04"))
         hrow.addWidget(self._t_title)
         hrow.addStretch(1)
+        # 右上角锁定状态：验证通过后 10 分钟内免密，离开讲台可一键上锁
+        self.lock_state = QLabel("")
+        self.lock_state.setStyleSheet(
+            f"color:{COLORS['ink_faint']}; font-size:12px; background:transparent;")
+        self.btn_lock = make_button(t("admin_lock_now"), "text", min_height=36)
+        self.btn_lock.clicked.connect(self._toggle_lock)
+        hrow.addWidget(self.lock_state)
+        hrow.addWidget(self.btn_lock)
         lay.addLayout(hrow)
         self._t_sub = QLabel(t("config_sub"))
         self._t_sub.setStyleSheet(
@@ -1359,6 +1427,32 @@ class ConfigPage(QWidget):
         lay.addWidget(self.roster_card)
 
         lay.addSpacing(4)
+        # ---- 筛选设置（筛选抽号的前置：性别） ----
+        self.filter_card = PaperCard(self.inner, radius=20, variant="elevated")
+        fv = QVBoxLayout(self.filter_card)
+        fv.setContentsMargins(20, 16, 20, 16)
+        fv.setSpacing(8)
+        self.filter_head = _section_title(t("config_filter_section"))
+        fv.addWidget(self.filter_head)
+        self.filter_status = QLabel("")
+        self.filter_status.setWordWrap(True)
+        self.filter_status.setStyleSheet(
+            f"color:{COLORS['ink']}; font-size:13px; background:transparent;")
+        fv.addWidget(self.filter_status)
+        self._t_filter_hint = QLabel(t("config_filter_hint"))
+        self._t_filter_hint.setWordWrap(True)
+        self._t_filter_hint.setStyleSheet(
+            f"color:{COLORS['ink_soft']}; font-size:12.5px; background:transparent;")
+        fv.addWidget(self._t_filter_hint)
+        fbtn = QHBoxLayout()
+        self.btn_gender = make_button(t("config_filter_btn"), "", min_height=44)
+        self.btn_gender.clicked.connect(self._edit_gender)
+        fbtn.addWidget(self.btn_gender)
+        fbtn.addStretch(1)
+        fv.addLayout(fbtn)
+        lay.addWidget(self.filter_card)
+
+        lay.addSpacing(4)
         self.anti_card = PaperCard(self.inner, radius=20, variant="elevated")
         v2 = QVBoxLayout(self.anti_card)
         v2.setContentsMargins(20, 16, 20, 16)
@@ -1395,11 +1489,39 @@ class ConfigPage(QWidget):
 
         self.scroll.setWidget(self.inner)
         outer.addWidget(self.scroll, 1)
+        self._refresh_lock_ui()
 
     def set_store(self, store: ClassStore, cfg: dict):
         self.store = store
         self.cfg = cfg
         self.refresh()
+
+    # ---- 管理员密码门（配置页里所有改动都要过） ----
+    def _require_admin(self, hint_key: str) -> bool:
+        if not self.store:
+            return False
+        from .ui_dialogs import require_admin
+        return require_admin(self, self.store.base_dir, hint=t(hint_key))
+
+    def _refresh_lock_ui(self):
+        on = security.is_unlocked()
+        self.lock_state.setText(
+            t("admin_unlocked_fmt", n=security.UNLOCK_MINUTES) if on
+            else t("admin_locked_hint"))
+        self.btn_lock.setText(t("admin_lock_now") if on else t("admin_unlock_btn"))
+
+    def _toggle_lock(self):
+        """已解锁 → 立刻上锁；已锁定 → 弹密码验证。"""
+        if security.is_unlocked():
+            security.lock()
+            snack(self, t("admin_locked_snack"), duration=2400)
+        elif self._require_admin("admin_config_hint"):
+            snack(self, t("admin_unlocked_snack"), duration=2400)
+        self._refresh_lock_ui()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._refresh_lock_ui()
 
     def _fmt_list(self, nums: list[int], name_of) -> str:
         if not nums:
@@ -1494,8 +1616,26 @@ class ConfigPage(QWidget):
             shown = "　".join(f"{i + 1}. {n}" for i, n in enumerate(names))
             self.roster_list.setText(shown if names else t("roster_empty"))
         self.chk_anti.setChecked(bool(cfg.get("anti_dup_enabled", True)), animate=False)
+        # refresh 只是「回显」当前配置：不触发写盘，也不该弹密码门
+        self.spin_anti.blockSignals(True)
         self.spin_anti.setValue(int(cfg.get("anti_dup_hours", 24)))
+        self.spin_anti.blockSignals(False)
         self.spin_anti.setEnabled(bool(cfg.get("anti_dup_enabled", True)))
+
+        # 筛选设置：性别配置状态（座号/抽中次数在筛选抽号里临时选）
+        summ = self.store.gender_summary(students)
+        if summ["total"] > 0 and summ["unset"] == 0:
+            self.filter_status.setText(
+                t("config_filter_status_fmt", n=summ["configured"],
+                  total=summ["total"], m=summ["male"], f=summ["female"]))
+            self.filter_status.setStyleSheet(
+                f"color:{COLORS['ink']}; font-size:13px; background:transparent;")
+        else:
+            self.filter_status.setText(
+                t("config_filter_unset_fmt", n=summ["configured"], total=summ["total"]))
+            self.filter_status.setStyleSheet(
+                f"color:{COLORS['ink_soft']}; font-size:13px; background:transparent;")
+        self._refresh_lock_ui()
 
     def _fit_rows(self):
         self.grid.activate()
@@ -1511,6 +1651,11 @@ class ConfigPage(QWidget):
     def _on_anti_toggle(self, checked: bool):
         if not self.store:
             return
+        if not self._require_admin("admin_anti_hint"):
+            # 密码没通过：开关回到原位（不写盘、不发信号）
+            self.chk_anti.setChecked(not checked, animate=True)
+            self.spin_anti.setEnabled(not checked)
+            return
         self.spin_anti.setEnabled(checked)
         cfg = self.store.load_config()
         cfg["anti_dup_enabled"] = checked
@@ -1521,6 +1666,12 @@ class ConfigPage(QWidget):
 
     def _on_anti_change(self, v: int):
         if not self.store:
+            return
+        if not self._require_admin("admin_anti_hint"):
+            cfg = self.store.load_config()
+            self.spin_anti.blockSignals(True)
+            self.spin_anti.setValue(int(cfg.get("anti_dup_hours", 24)))
+            self.spin_anti.blockSignals(False)
             return
         cfg = self.store.load_config()
         cfg["anti_dup_hours"] = v
@@ -1535,10 +1686,28 @@ class ConfigPage(QWidget):
         self.sw_anti_label.setText(t("anti_label"))
         self.btn_edit_roster.setText(t("edit_roster"))
         self.btn_reconfig.setText(t("reconfig_btn"))
+        self.filter_head.setText(t("config_filter_section"))
+        self._t_filter_hint.setText(t("config_filter_hint"))
+        self.btn_gender.setText(t("config_filter_btn"))
         self.refresh()
+
+    def _edit_gender(self):
+        """配置性别：筛选抽号的前置，同样要过管理员密码门。"""
+        if not self.store:
+            return
+        if not self._require_admin("admin_gender_hint"):
+            return
+        from .ui_dialogs import GenderEditorDialog
+        dlg = GenderEditorDialog(self, self.store, self.cfg)
+        if dlg.exec() and dlg.saved:
+            self.cfg = self.store.load_config()
+            self.refresh()
+            snack(self, t("gender_saved"))
 
     def _edit_roster(self):
         if not self.store:
+            return
+        if not self._require_admin("admin_roster_hint"):
             return
         from .ui_dialogs import RosterEditorDialog
         dlg = RosterEditorDialog(self, self.store)
@@ -1691,6 +1860,12 @@ class ShieldPage(QWidget):
         self.summary.setText(t("shield_summary", total=len(students),
                                long=len(long_n), short=len(short_n)))
 
+    def _require_admin(self) -> bool:
+        if not self.store:
+            return False
+        from .ui_dialogs import require_admin
+        return require_admin(self, self.store.base_dir, hint=t("admin_shield_hint"))
+
     def _selected_nums(self) -> list[int]:
         rows = sorted({i.row() for i in self.table.selectedItems()})
         out = []
@@ -1702,6 +1877,8 @@ class ShieldPage(QWidget):
 
     def _pick(self, kind: str, add: bool):
         if not self.store:
+            return
+        if not self._require_admin():
             return
         students = self.store.get_students(self.cfg)
         cur = set(self.store.long_exempt() if kind == "long" else self.store.short_exempt())
@@ -1719,6 +1896,8 @@ class ShieldPage(QWidget):
     def _toggle_selected(self, kind: str, add: bool):
         if not self.store:
             return
+        if not self._require_admin():
+            return
         nums = self._selected_nums()
         if not nums:
             snack(self, t("snack_select_first")); return
@@ -1735,6 +1914,8 @@ class ShieldPage(QWidget):
 
     def _clear(self, kind: str):
         if not self.store:
+            return
+        if not self._require_admin():
             return
         title = t("clear_long_title") if kind == "long" else t("clear_short_title")
         text = t("clear_long_fmt") if kind == "long" else t("clear_short_fmt")

@@ -184,7 +184,7 @@ def main():
         app.processEvents()
         dock.batch._reveal_anim.stop()
         dock.batch._reveal = 1.0
-        dock.batch.wheel.setValue(5)
+        dock.batch.stepper.setValue(5)
         dock.batch.update()
         render(dock.batch, OUT / "batch_pick.png", scale=2)
 

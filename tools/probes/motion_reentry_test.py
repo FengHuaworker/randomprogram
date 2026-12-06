@@ -2,13 +2,16 @@
 """专项：向导连续快速切步 + 密码错误提示，验证动画重入后能回到完全不透明。"""
 import os
 import sys
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import app.app_data as ad
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-ad.get_base_dir = lambda: (ROOT / "发布版")
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tools" / "probes"))
+import app.app_data as ad
+from _probe_env import temp_classes
+
+_TMP = temp_classes("reentry_")
+ad.get_base_dir = lambda: _TMP
 P = ROOT / "ui_preview"
 
 from PySide6.QtCore import Qt, QTimer
@@ -54,7 +57,7 @@ def test_wizard():
 
 
 def test_admin():
-    d = AdminPasswordDialog(win)
+    d = AdminPasswordDialog(win, _TMP)
 
     def wrong():
         d.edit.setText("wrong")

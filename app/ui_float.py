@@ -2112,6 +2112,10 @@ class FloatDock(QObject):
         store = self.win.store
         if store is None:
             return
+        # 悬浮球的重置同样过管理员密码门（主窗口可能已收进托盘，弹窗按屏幕居中）
+        from .ui_dialogs import require_admin
+        if not require_admin(None, store.base_dir, hint=t("admin_reset_hint")):
+            return
         store.reset_round()
         self.win.notify_external_draw()
         self.card.reset_visual()

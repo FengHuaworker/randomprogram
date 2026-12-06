@@ -8,6 +8,9 @@
 - 首次使用：没有 admin.json 时，由界面引导用户设置（见 ui_dialogs.AdminPasswordDialog）。
 - 忘记密码：删除程序目录下的 admin.json 后重启，会重新引导设置。
 - 校验用常数时间比较，避免时间侧信道（本地场景意义有限，但无成本）。
+- 会话解锁：验证通过后本次运行内保持解锁 10 分钟（每次通过密码门的操作
+  顺延），关掉软件立即失效。配置 / 屏蔽 / 班级管理 / 重置本轮都走这道门，
+  避免老师在讲台上每改一项都要重新输密码。
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ import hmac
 import json
 import os
 import secrets
+import time
 from pathlib import Path
 
 FILE_NAME = "admin.json"
@@ -25,6 +29,10 @@ _ALGO = "pbkdf2_sha256"
 _ITERATIONS = 200_000
 MIN_LEN = 4
 MAX_LEN = 64
+
+# 一次验证后免密的时长（分钟）；只存在内存里，退出程序即失效。
+UNLOCK_MINUTES = 10
+_unlock_deadline = 0.0
 
 
 def path_of(base) -> Path:
@@ -109,3 +117,35 @@ def reset(base) -> bool:
         return True
     except Exception:
         return False
+
+
+# ===========================================================================
+# 会话解锁（进程内，不落盘）
+# ===========================================================================
+
+def unlock(minutes: float | None = None) -> None:
+    """验证通过后开一个免密窗口。"""
+    global _unlock_deadline
+    span = UNLOCK_MINUTES if minutes is None else max(0.0, float(minutes))
+    _unlock_deadline = time.monotonic() + span * 60.0
+
+
+def touch(minutes: float | None = None) -> None:
+    """已解锁时顺延；未解锁时什么也不做（不能凭空调用「续期」）。"""
+    if is_unlocked():
+        unlock(minutes)
+
+
+def is_unlocked() -> bool:
+    return time.monotonic() < _unlock_deadline
+
+
+def unlock_left() -> float:
+    """剩余免密秒数（未解锁为 0）。"""
+    return max(0.0, _unlock_deadline - time.monotonic())
+
+
+def lock() -> None:
+    """立即重新上锁（配置页右上角「立即锁定」/ 换班时用）。"""
+    global _unlock_deadline
+    _unlock_deadline = 0.0

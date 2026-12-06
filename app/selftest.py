@@ -100,6 +100,58 @@ def _data_tests(base: Path) -> None:
     _check("长期屏蔽生效(1,2)", 1 not in nums3 and 2 not in nums3, str(sorted(nums3)))
     _check("短期屏蔽生效(4)", 4 not in nums3)
 
+    # 8b. 筛选抽号：性别 / 座号区间 / 历史抽中次数
+    c_flt = mgr.get_class(mgr.create_class("筛选班"))
+    c_flt.roster_write([f"生{i}" for i in range(1, 11)])
+    cfg_f = c_flt.load_config()
+    cfg_f["mode"] = MODE_ADVANCED
+    cfg_f["total_count"] = 10
+    cfg_f["anti_dup_enabled"] = False       # 只看筛选，不掺冷却
+    c_flt.save_config(cfg_f)
+    genders = {n: (app_data.GENDER_MALE if n % 2 else app_data.GENDER_FEMALE)
+               for n in range(1, 11)}
+    c_flt.set_genders(genders)
+    students_f = c_flt.get_students(cfg_f)
+    summ = c_flt.gender_summary(students_f)
+    _check("性别：全部配置完成", c_flt.gender_ready(students_f) and summ["unset"] == 0)
+    _check("性别：男女各半", summ["male"] == 5 and summ["female"] == 5, str(summ))
+    _check("性别：可重新读取", c_flt.genders() == genders)
+    male_nums = sorted(s["num"] for s in
+                       c_flt.pool_snapshot(cfg_f, {"gender": app_data.GENDER_MALE})["pool"])
+    _check("筛选：只抽男生", male_nums == [1, 3, 5, 7, 9], str(male_nums))
+    rng_nums = sorted(s["num"] for s in
+                      c_flt.pool_snapshot(cfg_f, {"num_min": 4, "num_max": 6})["pool"])
+    _check("筛选：座号区间 4~6", rng_nums == [4, 5, 6], str(rng_nums))
+    _check("筛选：区间上下颠倒自动纠正",
+           sorted(s["num"] for s in
+                  c_flt.pool_snapshot(cfg_f, {"num_min": 9, "num_max": 3})["pool"]) == [3, 4, 5, 6, 7, 8, 9])
+    c_flt.set_genders({})
+    _check("性别：未配置时不可按性别筛选", c_flt.gender_ready(students_f) is False)
+    _check("性别：未配置时性别条件无人",
+           c_flt.pool_snapshot(cfg_f, {"gender": app_data.GENDER_MALE})["pool"] == [])
+    c_flt.set_genders(genders)
+    c_flt.record_draws([{"num": 1, "name": "生1"}, {"num": 1, "name": "生1"}],
+                       MODE_ADVANCED, anti_dup=False)
+    c_flt.record_draws([{"num": 2, "name": "生2"}], MODE_ADVANCED, anti_dup=False)
+    never = sorted(s["num"] for s in
+                   c_flt.pool_snapshot(cfg_f, {"max_drawn": 0})["pool"])
+    _check("筛选：从未抽中排除 1/2 号", never == [3, 4, 5, 6, 7, 8, 9, 10], str(never))
+    at1 = sorted(s["num"] for s in
+                 c_flt.pool_snapshot(cfg_f, {"max_drawn": 1})["pool"])
+    _check("筛选：至多 1 次只排除抽过 2 次的 1 号", 1 not in at1 and 2 in at1, str(at1))
+    combo = [s["num"] for s in c_flt.pool_snapshot(
+        cfg_f, {"gender": app_data.GENDER_MALE, "num_min": 1, "num_max": 5,
+                "max_drawn": 0})["pool"]]
+    _check("筛选：三个条件叠加", combo == [3, 5], str(combo))
+    _check("筛选：历史次数统计", c_flt.history_counts().get(1) == 2)
+
+    # 名单插入转学生 → 座号整体后移，性别要按姓名跟着走（不能整体错位）
+    c_flt.roster_write(["插班生"] + [f"生{i}" for i in range(1, 11)])
+    g2 = c_flt.genders()
+    _check("性别：插班后按姓名对齐",
+           g2.get(1) is None and g2.get(2) == app_data.GENDER_MALE
+           and g2.get(3) == app_data.GENDER_FEMALE, str(g2))
+
     # 9. 短期屏蔽过期自动清理（写入昨天的日期）
     yesterday = time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400 * 1))
     app_data.flush()
@@ -214,6 +266,58 @@ def _gui_tests(app, base: Path) -> None:
     st_adv.set_long_exempt([2])
     win.shield_page.refresh()
     _check("屏蔽页标注长期屏蔽", "长期屏蔽" in win.shield_page.table.item(1, 0).text())
+
+    # 筛选抽号：性别配置门槛 → 条件收集 → 预览 → 筛选批量
+    from .ui_dialogs import FilterDrawDialog, GenderEditorDialog
+    st_flt = mgr.get_class(mgr.create_class("筛选UI班"))
+    st_flt.roster_write([f"学{i}" for i in range(1, 7)])
+    cfg_ui = st_flt.load_config()
+    cfg_ui["mode"] = MODE_ADVANCED
+    cfg_ui["total_count"] = 6
+    cfg_ui["anti_dup_enabled"] = False
+    st_flt.save_config(cfg_ui)
+    fd0 = FilterDrawDialog(win, st_flt, cfg_ui)
+    _check("筛选弹窗：未配性别时男生不可点",
+           not fd0.g_chips[app_data.GENDER_MALE].isEnabled())
+    ged = GenderEditorDialog(win, st_flt, cfg_ui)
+    ged.table.selectAll()
+    ged._apply_selected(app_data.GENDER_FEMALE)
+    _check("性别弹窗：全选设为女生",
+           all(v == app_data.GENDER_FEMALE for v in ged._draft.values()))
+    ged._save()
+    _check("性别弹窗：保存后全班已配置",
+           st_flt.gender_ready(st_flt.get_students(cfg_ui)))
+    st_flt.set_genders({n: (app_data.GENDER_MALE if n % 2 else app_data.GENDER_FEMALE)
+                        for n in range(1, 7)})
+    fd1 = FilterDrawDialog(win, st_flt, cfg_ui)
+    _check("筛选弹窗：配完后男生可点",
+           fd1.g_chips[app_data.GENDER_MALE].isEnabled())
+    fd1._pick_gender(app_data.GENDER_MALE)
+    flt_ui = fd1._collect_filter()
+    _check("筛选弹窗：条件收集为男生", flt_ui.get("gender") == app_data.GENDER_MALE,
+           str(flt_ui))
+    pool_ui = st_flt.pool_snapshot(cfg_ui, flt_ui)["pool"]
+    _check("筛选弹窗：预览人数与池一致",
+           str(len(pool_ui)) in fd1.preview.text(), fd1.preview.text())
+    fd1._start()
+    _check("筛选弹窗：开始抽取返回人数",
+           fd1.result is not None and fd1.result.get("want") == 1, str(fd1.result))
+    win._reload_class(st_flt.name)
+    app.processEvents()
+    before_flt = len(st_flt.round_list())
+    win.draw_page._filtered_draw({"gender": app_data.GENDER_MALE}, 3)
+    app.processEvents()
+    ov_flt = win.draw_page._batch_overlay
+    _check("筛选抽号：批量层 3 张卡", ov_flt is not None and len(ov_flt._cards) == 3,
+           str(len(ov_flt._cards)) if ov_flt else "None")
+    picked = [int(r["num"]) for r in st_flt.round_list()[before_flt:]]
+    _check("筛选抽号：抽中的都是男生", picked and all(n % 2 == 1 for n in picked),
+           str(picked))
+    if ov_flt:
+        ov_flt.finish_all()
+        ov_flt.close_overlay()
+    win._reload_class(first)
+    app.processEvents()
 
     # 配置向导：高级模式（直接注入名单后应用）
     from .ui_dialogs import SetupWizard
@@ -371,6 +475,9 @@ def _gui_tests(app, base: Path) -> None:
     st_first.record_cooling(2)
     win._reload_class(st_first.name)
     n_before = len(win.draw_page._pool)
+    # 配置门：先解锁（否则 _on_anti_toggle 会弹密码框把无人值守自检卡住）
+    from . import security as _security
+    _security.unlock()
     win.config_page._on_anti_toggle(False)      # 关闭防重 → settings_changed → 主窗联动
     app.processEvents()
     n_after = len(win.draw_page._pool)
@@ -461,6 +568,21 @@ def _gui_tests(app, base: Path) -> None:
     ov.close_overlay()
     app.processEvents()
 
+    # 悬浮球批量窗的人数步进器（点按 ±1 / 到边界夹住 / 长按连续加）
+    from .ui_float_batch import CountStepper
+    cs = CountStepper(None, 1, 10, 3)
+    _check("步进器：初值", cs.value() == 3)
+    cs.setValue(99)
+    _check("步进器：超过上限夹住", cs.value() == 10, str(cs.value()))
+    cs.setValue(1)
+    cs._begin(1)
+    cs._delay.timeout.emit()
+    cs._repeat.timeout.emit()
+    cs._end()
+    _check("步进器：点按+长按连续加", cs.value() == 3, str(cs.value()))
+    cs._begin(-1); cs._end(); cs._begin(-1); cs._end()
+    _check("步进器：到 1 不出负数", cs.value() == 1, str(cs.value()))
+
     # 管理员密码：用户自设（在临时目录里验证，不碰程序目录）
     from . import security
     pwd_root = Path(tempfile.mkdtemp(prefix="selftest_pwd_"))
@@ -506,6 +628,17 @@ def _gui_tests(app, base: Path) -> None:
         d2.edit.setText("2468")
         d2._check()
         _check("密码弹窗：正确密码通过", d2.verified is True)
+
+        # 配置门：一次验证 10 分钟内免密，可随时手动上锁（只在内存里）
+        from .ui_dialogs import require_admin
+        security.lock()
+        _check("配置门：默认锁定", security.is_unlocked() is False)
+        security.unlock()
+        _check("配置门：验证后解锁", security.is_unlocked() is True)
+        _check("配置门：已解锁直接放行", require_admin(win, pwd_root2) is True)
+        security.lock()
+        _check("配置门：立即上锁", security.is_unlocked() is False)
+        security.unlock()      # 后面的用例按解锁态跑
     finally:
         shutil.rmtree(pwd_root2, ignore_errors=True)
 

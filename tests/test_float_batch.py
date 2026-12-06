@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""批量抽号（长按 3 秒 → 横向齿轮选人数）的自动化测试（离屏）。
+"""批量抽号（长按 3 秒 → +/− 步进器选人数）的自动化测试（离屏）。
 
-覆盖：长按 3 秒开窗、拖动取消、单击窗与批量窗互斥、齿轮范围与吸附、
+覆盖：长按 3 秒开窗、拖动取消、单击窗与批量窗互斥、步进器点按/长按/边界、
 批量落盘人数正确、结果页收起滚轮。
 """
 
@@ -95,27 +95,34 @@ def main():
         check("3 秒到点弹出批量窗", dock.batch.is_open)
         check("进度已清零", dock.ball.get_batch_t() < 0.01)
 
-        print("— 齿轮 —")
-        wheel = dock.batch.wheel
-        check("范围=1..池内人数", (wheel._lo, wheel._hi) == (1, len(NAMES)),
-              f"{wheel._lo}..{wheel._hi}")
-        wheel.setValue(4)
-        check("setValue 生效", wheel.value() == 4)
-        wheel.setValue(99)
-        check("超过上限被夹住", wheel.value() == len(NAMES), str(wheel.value()))
-        # 往左拖 = 增大
-        wheel.mousePressEvent(mouse(wheel, QMouseEvent.MouseButtonPress,
-                                    QPointF(150, 60)))
-        for dx in (10, 30, 60, 90):
-            wheel.mouseMoveEvent(mouse(wheel, QMouseEvent.MouseMove,
-                                       QPointF(150 - dx, 60)))
-        wheel.mouseReleaseEvent(mouse(wheel, QMouseEvent.MouseButtonRelease,
-                                      QPointF(60, 60)))
-        pump(app, 420)
-        check("拖动后吸到整数", float(wheel._offset) == int(wheel._offset),
-              str(wheel._offset))
-        check("拖动后落在合法区间", 1 <= wheel.value() <= len(NAMES),
-              str(wheel.value()))
+        print("— 人数步进器 —")
+        stepper = dock.batch.stepper
+        check("范围=1..池内人数", (stepper._lo, stepper._hi) == (1, len(NAMES)),
+              f"{stepper._lo}..{stepper._hi}")
+        check("步进器吃触摸事件", stepper.testAttribute(Qt.WA_AcceptTouchEvents))
+        stepper.setValue(4)
+        check("setValue 生效", stepper.value() == 4)
+        stepper.setValue(99)
+        check("超过上限被夹住", stepper.value() == len(NAMES), str(stepper.value()))
+
+        def tap(which):
+            pos = stepper._rects()[0 if which < 0 else 1].center()
+            stepper.mousePressEvent(mouse(stepper, QMouseEvent.MouseButtonPress, pos))
+            stepper.mouseReleaseEvent(mouse(stepper, QMouseEvent.MouseButtonRelease, pos))
+
+        stepper.setValue(4)
+        tap(1)
+        check("点 + 加 1", stepper.value() == 5, str(stepper.value()))
+        tap(-1)
+        check("点 − 减 1", stepper.value() == 4, str(stepper.value()))
+        stepper.setValue(1)
+        tap(-1)
+        check("到 1 再减不出负数", stepper.value() == 1, str(stepper.value()))
+        stepper._begin(1)               # 按下先 +1
+        stepper._delay.timeout.emit()   # 0.36s 后开始连加
+        stepper._repeat.timeout.emit()  # 每 110ms 再加 1
+        stepper._end()
+        check("按住连续加", stepper.value() == 3, str(stepper.value()))
 
         print("— 单击窗与批量窗互斥 —")
         dock.close_batch()
@@ -152,7 +159,7 @@ def main():
         dock.open_batch()
         pump(app, 220)
         before = len(st.round_list())
-        dock.batch.wheel.setValue(3)
+        dock.batch.stepper.setValue(3)
         dock.batch._draw()
         pump(app, 140)
         check("批量抽号走全屏层", dock.overlay.active)
@@ -177,9 +184,9 @@ def main():
             st.record_draws([{"num": s["num"], "name": s["name"]}],
                             MODE_ADVANCED, True)
         dock.batch._sync_range()
-        check("剩 1 人时上限=1", dock.batch.wheel._hi == 1,
-              str(dock.batch.wheel._hi))
-        check("当前值不超过上限", dock.batch.wheel.value() == 1)
+        check("剩 1 人时上限=1", dock.batch.stepper._hi == 1,
+              str(dock.batch.stepper._hi))
+        check("当前值不超过上限", dock.batch.stepper.value() == 1)
 
         dock.close_batch(instant=True)
         dock.card.close(instant=True)

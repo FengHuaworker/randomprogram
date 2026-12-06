@@ -2,13 +2,17 @@
 """真实窗口逐一驱动全部应用内弹窗：验证入场/内部过渡/关闭动画不崩、能正常返回。"""
 import os
 import sys
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import app.app_data as ad
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-ad.get_base_dir = lambda: (ROOT / "发布版")
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tools" / "probes"))
+import app.app_data as ad
+from _probe_env import temp_classes
+
+# 只在发布版数据的**临时副本**上跑：不写 last_class / 不跑维护、不污染真实数据
+_TMP = temp_classes("dlg_motion_")
+ad.get_base_dir = lambda: _TMP
 PREVIEW = ROOT / "ui_preview"
 
 from PySide6.QtCore import Qt, QTimer
@@ -51,7 +55,7 @@ def make_cases():
         ("alert", lambda: MaterialAlert(win, "动画验收", "这是一个应用内提醒弹窗",
                                         buttons=[("知道了", True)]), None, "accept"),
         ("classname", lambda: ClassNameDialog(win, "新建班级", "测试"), None, "reject"),
-        ("admin", lambda: AdminPasswordDialog(win),
+        ("admin", lambda: AdminPasswordDialog(win, _TMP),
          lambda d: (d.edit.setText("wrong-pass"), d._check()), "reject"),
         ("wizard", lambda: SetupWizard(win, store, dict(cfg)),
          lambda d: (d.card_simple.set_selected(True), d._select_mode("simple", True),

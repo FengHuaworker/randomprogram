@@ -14,7 +14,7 @@ from PySide6.QtGui import QKeySequence, QShortcut, QPainter, QColor
 from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
                                QComboBox, QLabel, QLineEdit, QSpinBox, QStackedWidget, QMenu, QFrame)
 
-from . import app_data
+from . import app_data, security
 from .motion import page_enter as m_page_enter
 from .app_data import ClassManager, ClassStore, MODE_ADVANCED
 from .theme import COLORS
@@ -23,7 +23,8 @@ from .ui_widgets import (make_button, ask, inform, Badge,
                          NavBar, snack, enable_touch_view, hairline, IconButton,
                          IconGlyph)
 from .ui_pages import DrawPage, HistoryPage, StatsPage, ConfigPage, ShieldPage
-from .ui_dialogs import ClassNameDialog, SetupWizard, AppSettingsDialog
+from .ui_dialogs import (ClassNameDialog, SetupWizard, AppSettingsDialog,
+                         require_admin)
 
 
 class PageStack(QStackedWidget):
@@ -53,6 +54,7 @@ class MainWindow(QMainWindow):
         self.cfg: dict = {}
         self.float_dock = None        # 由 app.main 在构造后注入（托盘 + 悬浮球）
         self._force_quit = False
+        self._page_index = 0          # 当前已展示页（导航被密码门拦回时用）
         self.setWindowTitle(self._window_title())
         self._build()
         self._bind()
@@ -351,7 +353,33 @@ class MainWindow(QMainWindow):
         if 0 <= index < len(pages):
             pages[index].refresh()
 
+    # ------------------------------------------------------------ 配置门
+    # 与「配置」相关的入口全过管理员密码：配置展示 / 屏蔽管理整页拦截，
+    # 设置、向导、班级管理、重置本轮在动作上拦截。验证一次 10 分钟内免密。
+    GATED_PAGES = {3: "admin_config_hint", 4: "admin_shield_hint"}
+
+    def _guard(self, hint_key: str) -> bool:
+        """管理员密码门。已解锁直接放行；未解锁弹验证框，取消返回 False。"""
+        base = self.store.base_dir if self.store else self.manager.base
+        return require_admin(self, base, hint=t(hint_key))
+
+    def _guard_page(self, index: int) -> bool:
+        key = self.GATED_PAGES.get(index)
+        if key is None:
+            return True
+        was = security.is_unlocked()
+        if self._guard(key):
+            # 只有真的弹过密码框才提示「10 分钟免密」，已解锁时静默放行
+            if not was:
+                snack(self, t("admin_unlocked_snack"), duration=2400)
+            return True
+        # 密码没通过：导航回到原页，不要先切过去再切回来（会闪一下）
+        self.nav.setCurrentIndex(self._page_index, emit=False)
+        return False
+
     def _on_nav_changed(self, index: int):
+        if not self._guard_page(index):
+            return
         # 顺序很重要：先刷新目标页内容，再切换，最后才动效。
         # 先切后刷新会让页面带着旧内容画出一帧再跳变。
         self._refresh_page(index)
@@ -372,9 +400,12 @@ class MainWindow(QMainWindow):
             self.nav._pulse_icon(index)
         except Exception:
             pass
+        self._page_index = index
 
     # ------------------------------------------------------ 班级管理
     def _create_class(self):
+        if not self._guard("admin_class_hint"):
+            return
         dlg = ClassNameDialog(self, t("dlg_title_new"), "", t("info_classname_hint"))
         if not dlg.exec():
             return
@@ -384,6 +415,8 @@ class MainWindow(QMainWindow):
 
     def _rename_class(self):
         if not self.store:
+            return
+        if not self._guard("admin_class_hint"):
             return
         dlg = ClassNameDialog(self, t("dlg_title_rename"), self.store.name,
                               t("info_rename_hint"))
@@ -401,6 +434,8 @@ class MainWindow(QMainWindow):
 
     def _delete_class(self):
         if not self.store:
+            return
+        if not self._guard("admin_class_hint"):
             return
         name = self.store.name
         if not ask(self, t("dlg_title_new"),
@@ -423,6 +458,10 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------ 设置 / 向导
     def _open_settings(self):
+        if not self.store:
+            return
+        if not self._guard("admin_settings_hint"):
+            return
         dlg = AppSettingsDialog(self, self.store, self.cfg)
         if dlg.exec() and dlg.applied:
             self._on_settings_changed()
@@ -431,6 +470,8 @@ class MainWindow(QMainWindow):
 
     def _reconfigure(self):
         if not self.store:
+            return
+        if not self._guard("admin_config_hint"):
             return
         if self._run_wizard():
             self._on_settings_changed()

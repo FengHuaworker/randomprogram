@@ -21,8 +21,8 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from PySide6.QtGui import QFontDatabase  # noqa: E402
 from PySide6.QtCore import QTimer  # noqa: E402
 
-from app.app_data import ClassManager, MODE_ADVANCED  # noqa: E402
-from app import theme  # noqa: E402
+from app.app_data import ClassManager, MODE_ADVANCED, GENDER_MALE, GENDER_FEMALE  # noqa: E402
+from app import theme, security  # noqa: E402
 from app.ui_main import MainWindow  # noqa: E402
 
 OUT = ROOT / "docs" / "img"
@@ -63,6 +63,9 @@ def main():
         st.save_config(cfg)
         st.set_long_exempt([4, 6])
         st.set_short_exempt([9])
+        # 筛选抽号的示例性别：奇数号男生、偶数号女生
+        st.set_genders({n: (GENDER_MALE if n % 2 else GENDER_FEMALE)
+                        for n in range(1, len(NAMES) + 1)})
 
         # 造几条已抽记录，让记录页/统计页有内容
         for num, who in DRAWN:
@@ -74,6 +77,9 @@ def main():
         win.show()
         app.processEvents()
         win._reload_class(name)
+        # 配置页现在要管理员密码：截图脚本直接解锁会话（不弹窗）
+        security.set_password(tmp, "1234")
+        security.unlock()
         app.processEvents()
 
         def save(tag):
@@ -107,15 +113,34 @@ def main():
                                          QTimer.singleShot(800, lambda: save("stats"))))
 
         # 4) 配置页
+        def shot_config():
+            win.config_page.scroll.verticalScrollBar().setValue(0)
+            QTimer.singleShot(350, mask_path)
+            QTimer.singleShot(650, lambda: save("config"))
+            # 再滚到「筛选设置」单独存一张，README 用它说明性别配置
+            QTimer.singleShot(900, lambda: win.config_page.scroll.ensureWidgetVisible(
+                win.config_page.filter_card, 20, 40))
+            QTimer.singleShot(1250, lambda: save("config_filter"))
+
         QTimer.singleShot(5800, lambda: (win._on_nav_changed(3),
-                                         QTimer.singleShot(600, mask_path),
-                                         QTimer.singleShot(1000, lambda: save("config"))))
+                                         QTimer.singleShot(600, shot_config)))
+
+        # 4b) 筛选抽号弹窗
+        def shot_filter():
+            from app.ui_dialogs import FilterDrawDialog
+            d = FilterDrawDialog(win, st, st.load_config())
+            d._pick_gender(GENDER_MALE)
+            d.show()
+            QTimer.singleShot(1100, lambda: d.grab().save(str(OUT / "filter.png")))
+            QTimer.singleShot(1400, d.close)
+
+        QTimer.singleShot(6900, shot_filter)
 
         # 5) 屏蔽页
-        QTimer.singleShot(7100, lambda: (win._on_nav_changed(4),
+        QTimer.singleShot(8100, lambda: (win._on_nav_changed(4),
                                          QTimer.singleShot(500, lambda: save("shield"))))
 
-        QTimer.singleShot(8200, app.exit)
+        QTimer.singleShot(9200, app.exit)
         app.exec()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

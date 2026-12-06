@@ -119,6 +119,9 @@ def main():
               f"{win.draw_page.num_label.text()} vs {card._num}")
 
         # 3) 重置：第一次只进入确认态，第二次才真正清空
+        #    重置要过管理员密码门，测试里直接解锁会话（不弹窗）
+        from app import security
+        security.unlock()
         before_reset = len(win.store.round_list())
         card.arm_reset()
         check("重置第一次不执行", len(win.store.round_list()) == before_reset)

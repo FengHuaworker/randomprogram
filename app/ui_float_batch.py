@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""齿轮滚轮 + 批量抽号窗（从悬浮球长按 3 秒弹出）。
+"""人数步进器 + 批量抽号窗（从悬浮球长按 3 秒弹出）。
 
 单独成文件是为了不把 ui_float.py 再撑大一圈：这里只放「选人数」和「批量结果」，
 球、卡片、全屏层的交互仍在 ui_float.py。
@@ -20,11 +20,8 @@ from PySide6.QtWidgets import QWidget
 from .lang import t
 from .theme import COLORS, display_font, art_style
 
-BATCH_W, BATCH_H = 404, 528
-GEAR_H = 132          # 齿轮控件高度（两条齿条 + 数字带）
-GEAR_ITEM_W = 58.0    # 每转一格，号码横向移动的距离
-GEAR_BAND_H = 74.0    # 中间选中格的高度
-GEAR_TICK_GAP = 12.0  # 齿条间距
+BATCH_W, BATCH_H = 404, 448
+STEPPER_H = 112       # 人数步进器高度：左减 / 中大数字 / 右加
 
 
 def _clamp(v, lo, hi):
@@ -46,12 +43,12 @@ def _font(px: float, weight: int = 400, spacing: float = 0.0) -> QFont:
     return f
 
 
-class GearWheel(QWidget):
-    """横向齿轮：一排 │││││ 齿条 + 横向排列的号码，左右拖动转动。
+class CountStepper(QWidget):
+    """大数字 + / − 步进器。
 
-    - 拖动改值，松手按速度带一点惯性再吸附到整数；
-    - 滚轮一次一格；
-    - 到边界有 0.22 格的橡皮筋，松手弹回。
+    - 点一下 ±1；按住 0.36 秒后连续调（每 110ms 一格），到边界自动停；
+    - 鼠标、触摸、滚轮都能用；触摸直接吃事件，不依赖合成鼠标；
+    - 减到 1 / 加到上限时按钮变灰，不会出负数或越界。
     """
 
     valueChanged = Signal(int)
@@ -61,20 +58,20 @@ class GearWheel(QWidget):
         self._lo = int(lo)
         self._hi = max(int(lo), int(hi))
         self._value = _clamp(int(value), self._lo, self._hi)
-        self._offset = float(self._value - self._lo)   # 以「格」为单位
-        self._dragging = False
-        self._press_x = 0.0
-        self._press_off = 0.0
-        self._last_x = 0.0
-        self._last_t = 0.0
-        self._vel = 0.0            # 格/秒
-        self._anim: QVariantAnimation | None = None
-        self.setMinimumHeight(GEAR_H)
-        self.setCursor(Qt.SizeHorCursor)
-        # 触摸屏：直接吃 touch 事件，不依赖「合成鼠标」——一体机上合成鼠标
-        # 常被上层滚动区截走，齿轮就转不动了。
-        self.setAttribute(Qt.WA_AcceptTouchEvents, True)
+        self._press = 0            # 0 无 / -1 减 / +1 加
+        self._hover = 0
         self._touch_id = None
+        self.setMinimumHeight(STEPPER_H)
+        self.setCursor(Qt.ArrowCursor)
+        self.setAttribute(Qt.WA_AcceptTouchEvents, True)
+
+        self._delay = QTimer(self)
+        self._delay.setSingleShot(True)
+        self._delay.setInterval(360)
+        self._delay.timeout.connect(self._start_repeat)
+        self._repeat = QTimer(self)
+        self._repeat.setInterval(110)
+        self._repeat.timeout.connect(lambda: self._step(self._press))
 
     # ---- 值 ----
     def value(self) -> int:
@@ -83,112 +80,76 @@ class GearWheel(QWidget):
     def setRange(self, lo: int, hi: int):
         self._lo = int(lo)
         self._hi = max(int(lo), int(hi))
-        self._value = _clamp(self._value, self._lo, self._hi)
-        self._offset = float(self._value - self._lo)
-        self.update()
+        self.setValue(self._value)
 
-    def setValue(self, v: int, animate: bool = False):
+    def setValue(self, v: int):
         v = _clamp(int(v), self._lo, self._hi)
-        if v == self._value and not animate:
+        if v == self._value:
             return
         self._value = v
-        target = float(v - self._lo)
-        if animate:
-            self._animate_to(target, 220)
-        else:
-            self._offset = target
-            self.update()
-        self.valueChanged.emit(self._value)
-
-    # ---- 动画 ----
-    def _animate_to(self, target: float, dur: int = 260):
-        if self._anim is not None:
-            self._anim.stop()
-        a = QVariantAnimation(self)
-        a.setStartValue(float(self._offset))
-        a.setEndValue(float(target))
-        a.setDuration(dur)
-        a.setEasingCurve(QEasingCurve.OutQuint)
-        a.valueChanged.connect(lambda v: self._set_offset(float(v)))
-        a.finished.connect(self._settle)
-        a.start()
-        self._anim = a
-
-    def _set_offset(self, v: float):
-        self._offset = v
         self.update()
-
-    def _settle(self):
-        target = _clamp(round(self._offset), 0, self._hi - self._lo)
-        self._offset = float(target)
-        self._value = self._lo + target
-        self.update()
-        self.valueChanged.emit(self._value)
+        self.valueChanged.emit(v)
 
     # ---- 交互 ----
-    def mousePressEvent(self, e):
-        if e.button() != Qt.LeftButton:
-            return
-        if self._anim is not None:
-            self._anim.stop()
-            self._anim = None
-        self._dragging = True
-        self._press_x = e.position().x()
-        self._press_off = self._offset
-        self._last_x = e.position().x()
-        self._last_t = time.monotonic()
-        self._vel = 0.0
+    def _rects(self) -> tuple[QRectF, QRectF]:
+        w, h = self.width(), self.height()
+        size = min(64.0, float(h - 16))
+        y = (h - size) / 2.0
+        return QRectF(8, y, size, size), QRectF(w - size - 8, y, size, size)
 
-    def mouseMoveEvent(self, e):
-        if not self._dragging:
-            return
-        self._drag_to(e.position().x())
+    def _which(self, pos) -> int:
+        minus, plus = self._rects()
+        if minus.contains(pos):
+            return -1
+        if plus.contains(pos):
+            return 1
+        return 0
 
-    def _drag_to(self, x: float):
-        dx = x - self._press_x
-        raw = self._press_off - dx / GEAR_ITEM_W
-        n = self._hi - self._lo
-        if raw < 0:
-            raw *= 0.22
-        elif raw > n:
-            raw = n + (raw - n) * 0.22
-        self._offset = raw
-        now = time.monotonic()
-        dt = max(1e-3, now - self._last_t)
-        self._vel = ((x - self._last_x) / GEAR_ITEM_W) / dt
-        self._last_x = x
-        self._last_t = now
-        # 拖动过程中就把「当前人数」报上去：上面那个大数字要跟着转
-        nv = _clamp(int(round(self._offset)) + self._lo, self._lo, self._hi)
-        if nv != self._value:
-            self._value = nv
-            self.valueChanged.emit(nv)
+    def _step(self, d: int):
+        if d:
+            self.setValue(self._value + d)
+
+    def _begin(self, which: int):
+        if not which:
+            return
+        self._press = which
+        self._step(which)              # 按下即响应，不用等松手
+        self._delay.start()
         self.update()
 
-    def mouseReleaseEvent(self, e):
-        if e.button() != Qt.LeftButton or not self._dragging:
-            return
-        self._finish_drag()
+    def _end(self):
+        self._delay.stop()
+        self._repeat.stop()
+        self._press = 0
+        self.update()
 
-    def _finish_drag(self):
-        if not self._dragging:
-            return
-        self._dragging = False
-        n = self._hi - self._lo
-        fling = _clamp(self._vel * 0.16, -6.0, 6.0)
-        if abs(fling) < 0.02:
-            fling = 0.0
-            target = round(self._offset)
-        else:
-            target = round(self._offset + fling)
-        target = _clamp(target, 0, n)
-        self._animate_to(float(target), 300 if fling else 220)
+    def _start_repeat(self):
+        if self._press:
+            self._repeat.start()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._begin(self._which(e.position()))
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._end()
+
+    def mouseMoveEvent(self, e):
+        which = self._which(e.position())
+        if which != self._hover:
+            self._hover = which
+            self.setCursor(Qt.PointingHandCursor if which else Qt.ArrowCursor)
+            self.update()
+
+    def leaveEvent(self, e):
+        self._hover = 0
+        self.update()
+        super().leaveEvent(e)
 
     def wheelEvent(self, e):
-        dy = e.angleDelta().y()
-        self.setValue(self._value + (1 if dy < 0 else -1), animate=True)
+        self._step(-1 if e.angleDelta().y() > 0 else 1)
 
-    # ---- 触摸 ----
     def event(self, e):
         et = e.type()
         if et in (QEvent.TouchBegin, QEvent.TouchUpdate, QEvent.TouchEnd):
@@ -200,23 +161,13 @@ class GearWheel(QWidget):
                 if self._touch_id is not None:
                     return True
                 self._touch_id = pt.id()
-                if self._anim is not None:
-                    self._anim.stop()
-                    self._anim = None
-                self._dragging = True
-                self._press_x = pt.position().x()
-                self._press_off = self._offset
-                self._last_x = pt.position().x()
-                self._last_t = time.monotonic()
-                self._vel = 0.0
+                self._begin(self._which(pt.position()))
                 return True
             if pt.id() != self._touch_id:
                 return True
-            if et == QEvent.TouchUpdate:
-                self._drag_to(pt.position().x())
-                return True
-            self._touch_id = None
-            self._finish_drag()
+            if et == QEvent.TouchEnd:
+                self._touch_id = None
+                self._end()
             return True
         return super().event(e)
 
@@ -225,46 +176,47 @@ class GearWheel(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing | QPainter.TextAntialiasing)
         w, h = self.width(), self.height()
-        cx, cy = w / 2.0, h / 2.0
-        frac = self._offset
 
-        # 选中窗口：一块几乎看不见的浅底 + 左右两条裁切线，界定「这一格」
-        band = QRectF(cx - GEAR_BAND_H / 2, cy - GEAR_BAND_H / 2,
-                      GEAR_BAND_H, GEAR_BAND_H)
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(COLORS["surface_container_low"]))
-        p.drawRoundedRect(band, 16, 16)
-        p.setPen(QPen(QColor(168, 182, 200, 90), 1.0))
-        p.drawLine(QPointF(band.left(), band.top() + 10),
-                   QPointF(band.left(), band.bottom() - 10))
-        p.drawLine(QPointF(band.right(), band.top() + 10),
-                   QPointF(band.right(), band.bottom() - 10))
+        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 22, 22)
 
-        # 齿条：一整排 │││││ 从中间穿过，随转动横向平移；越靠边越矮越淡
-        phase = (frac * GEAR_ITEM_W) % GEAR_TICK_GAP
-        p.setPen(Qt.NoPen)
-        k = -16
-        while k <= 16:
-            x = cx + k * GEAR_TICK_GAP + phase
-            if 10 <= x <= w - 10:
-                d = abs(x - cx) / (w / 2.0)
-                a = int(185 * (1.0 - d) ** 1.35)
-                if a > 3:
-                    th = 18 + 16 * (1.0 - d)
-                    p.setBrush(QColor(104, 128, 152, a))
-                    p.drawRoundedRect(
-                        QRectF(x - 1.4, cy - th / 2, 2.8, th), 1.4, 1.4)
-            k += 1
+        minus, plus = self._rects()
+        self._draw_button(p, minus, -1)
+        self._draw_button(p, plus, 1)
 
-        # 两端：一对向内的短横线，像夹具把齿轮夹在中间
-        p.setPen(QPen(QColor(COLORS["accent"]), 2.0, Qt.SolidLine, Qt.RoundCap))
-        p.drawLine(QPointF(8, cy), QPointF(20, cy))
-        p.drawLine(QPointF(w - 20, cy), QPointF(w - 8, cy))
+        # 中间大数字（按钮之间唯一的主角）
+        p.setPen(QColor(COLORS["primary"]))
+        p.setFont(_font(62, 600))
+        txt = str(self._value)
+        tw = QFontMetrics(p.font()).horizontalAdvance(txt)
+        p.drawText(QRectF(0, (h - 78) / 2, w, 78), Qt.AlignCenter, txt)
+        p.setPen(QColor(COLORS["ink_faint"]))
+        p.setFont(_font(15, 400, 1.5))
+        p.drawText(QRectF(w / 2 + tw / 2 + 8, (h - 30) / 2, 60, 30),
+                   Qt.AlignLeft | Qt.AlignVCenter, t("batch_unit_person"))
         p.end()
+
+    def _draw_button(self, p, rect: QRectF, d: int):
+        enabled = (d < 0 and self._value > self._lo) or (d > 0 and self._value < self._hi)
+        if self._press == d:
+            base = QColor(COLORS["primary"]).darker(112)
+        elif enabled:
+            base = QColor(COLORS["primary"])
+            if self._hover == d:
+                base = base.lighter(108)
+        else:
+            base = QColor(COLORS["surface_container_highest"])
+        p.setPen(Qt.NoPen)
+        p.setBrush(base)
+        p.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2)
+        p.setPen(QColor(COLORS["on_primary"] if enabled else COLORS["outline"]))
+        p.setFont(_font(34, 500))
+        p.drawText(rect, Qt.AlignCenter, "−" if d < 0 else "+")
 
 
 class BatchCard(QWidget):
-    """批量抽号小窗：齿轮选人数 → 抽号 → 就地出结果。"""
+    """批量抽号小窗：+ / − 选人数 → 抽号 → 就地出结果。"""
 
     def __init__(self, dock):
         super().__init__(None)
@@ -287,11 +239,11 @@ class BatchCard(QWidget):
         self._hover_btn = False
         self._pressed_btn = False
 
-        self.wheel = GearWheel(self, 1, 10, 3)
-        self.wheel.setGeometry(30, 176, BATCH_W - 60, GEAR_H)
-        self.wheel.valueChanged.connect(self._on_value)
+        self.stepper = CountStepper(self, 1, 10, 3)
+        self.stepper.setGeometry(30, 96, BATCH_W - 60, STEPPER_H)
+        self.stepper.valueChanged.connect(self._on_value)
 
-        self._btn = QRectF(78, 396, BATCH_W - 156, 52)
+        self._btn = QRectF(78, 318, BATCH_W - 156, 52)
         self._reveal_anim = QPropertyAnimation(self, b"reveal", self)
         self._reveal_anim.setEasingCurve(QEasingCurve.OutQuint)
         self._close_connected = False
@@ -323,7 +275,7 @@ class BatchCard(QWidget):
         self._place(ball)
         self._sync_range()
         self._reveal = 0.0
-        self.wheel.show()
+        self.stepper.show()
         self.setWindowOpacity(1.0)
         self.show()
         self.raise_()
@@ -396,15 +348,15 @@ class BatchCard(QWidget):
     def _sync_range(self):
         n = len(self._pool())
         hi = max(1, n)
-        self.wheel.setRange(1, hi)
-        self.wheel.setValue(min(self.wheel.value(), hi), animate=False)
+        self.stepper.setRange(1, hi)
+        self.stepper.setValue(min(self.stepper.value(), hi))
         self.update()
 
     def show_result(self, picks: list[dict]):
-        """切到结果态：收起滚轮，逐行淡入名单。"""
+        """切到结果态：收起步进器，逐行淡入名单。"""
         self._picks = list(picks)
         self._state = "result"
-        self.wheel.hide()          # 结果页不留滚轮，否则会压在名单上
+        self.stepper.hide()        # 结果页不留步进器，否则会压在名单上
         self._reveal_t = 0.0
         self._ticker.start()
         self.update()
@@ -427,7 +379,7 @@ class BatchCard(QWidget):
         if not pool:
             self.dock.toast(t("float_pool_empty"))
             return
-        want = min(max(1, self.wheel.value()), len(pool))
+        want = min(max(1, self.stepper.value()), len(pool))
         picks = [
             {"num": int(p.get("num", 0)), "name": str(p.get("name", "") or "")}
             for p in random.sample(pool, want)
@@ -439,7 +391,7 @@ class BatchCard(QWidget):
     def _hit_btn(self, pos: QPointF) -> bool:
         if self._state == "pick":
             return self._btn.contains(pos)
-        return QRectF(78, 396, BATCH_W - 156, 52).contains(pos)
+        return self._btn.contains(pos)
 
     def mousePressEvent(self, e):
         if e.button() != Qt.LeftButton:
@@ -517,23 +469,19 @@ class BatchCard(QWidget):
         p.end()
 
     def _paint_pick(self, p, k):
-        # 大数字：当前选中的人数
-        n = self.wheel.value()
-        p.setPen(QColor(COLORS["primary"]))
-        p.setFont(_font(64, 600))
-        txt = str(n)
-        fm = QFontMetrics(p.font())
-        tw = fm.horizontalAdvance(txt)
-        p.drawText(QRectF(0, 60, BATCH_W, 80), Qt.AlignCenter, txt)
-        p.setPen(QColor(COLORS["ink_faint"]))
-        p.setFont(_font(15, 400, 2.0))
-        p.drawText(QRectF(BATCH_W / 2 + tw / 2 + 8, 92, 60, 30),
-                   Qt.AlignLeft | Qt.AlignVCenter, t("batch_unit_person"))
+        # 步进器自己画「−  大数字  +」，这里只补标题与说明
+        p.setPen(QColor(COLORS["on_surface_variant"]))
+        p.setFont(_font(13, 500, 1.2))
+        p.drawText(QRectF(0, 62, BATCH_W, 22), Qt.AlignCenter, t("batch_pick_hint"))
 
-        # 滚轮（子控件自己画，这里只补一条说明）
         p.setPen(QColor(COLORS["ink_faint"]))
         p.setFont(_font(11.5, 400, 0.6))
-        p.drawText(QRectF(0, 336, BATCH_W, 18), Qt.AlignCenter, t("batch_wheel_hint"))
+        p.drawText(QRectF(0, 216, BATCH_W, 18), Qt.AlignCenter, t("batch_stepper_hint"))
+
+        p.setPen(QColor(COLORS["primary"]))
+        p.setFont(_font(12.5, 500, 0.8))
+        p.drawText(QRectF(0, 252, BATCH_W, 22), Qt.AlignCenter,
+                   t("batch_available_fmt", n=len(self._pool())))
 
         self._paint_button(p, self._btn, t("float_batch_start"),
                            enabled=True, primary=True)
@@ -552,7 +500,7 @@ class BatchCard(QWidget):
         p.setFont(_font(15, 400))
         rows = max(1, (min(len(picks), 10) + 1) // 2)
         # 人少时不要顶在上沿：整块在「表头以下、按钮以上」居中，空态也不显空
-        top = 112 + max(0.0, (250 - rows * 34) / 2)
+        top = 112 + max(0.0, (180 - rows * 34) / 2)
         for i, s in enumerate(picks[:10]):
             a = _clamp((self._reveal_t * 12 - i) / 3.0, 0.0, 1.0)
             if a <= 0:
@@ -573,8 +521,7 @@ class BatchCard(QWidget):
                            QFontMetrics(p.font()).elidedText(
                                name, Qt.ElideRight, int(col_w - 44)))
 
-        btn = QRectF(78, 396, BATCH_W - 156, 52)
-        self._paint_button(p, btn, t("float_batch_close"), enabled=True,
+        self._paint_button(p, self._btn, t("float_batch_close"), enabled=True,
                            primary=False)
 
     def _paint_button(self, p, rect: QRectF, text: str, enabled: bool,

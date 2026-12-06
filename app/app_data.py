@@ -11,6 +11,7 @@
     │   ├── config.json            主配置（模式、人数、防重设置、批量人数）
     │   ├── config.json.bak        上一次成功加载的配置备份
     │   ├── roster.txt             班级名单（高级模式，一行一个姓名）
+    │   ├── genders.json           性别（筛选抽号用，座号 → m/f）
     │   ├── long_term_exempt.json  长期屏蔽名单
     │   ├── short_term_exempt.json 短期屏蔽名单（含日期，每日自动解除）
     │   ├── anti_duplicate.json    防重冷却记录（含抽中时间戳）
@@ -59,6 +60,10 @@ ANTI_DUP_MAX_HOURS = 720
 BATCH_DEFAULT = 3
 BATCH_MIN = 1
 BATCH_MAX = 200
+
+# 性别（筛选抽号用）：只在班级目录里存 num → m/f，不写进名单
+GENDER_MALE = "m"
+GENDER_FEMALE = "f"
 
 _ILLEGAL_NAME_CHARS = re.compile(r'[\\/:*?"<>|\r\n\t]')
 _RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL"} | \
@@ -273,6 +278,7 @@ class ClassStore:
         self.cfg_bak_path = self.dir / "config.json.bak"
         self.roster_path = self.dir / "roster.txt"
         self.long_path = self.dir / "long_term_exempt.json"
+        self.gender_path = self.dir / "genders.json"
         self.short_path = self.dir / "short_term_exempt.json"
         self.anti_path = self.dir / "anti_duplicate.json"
         self.history_path = self.dir / "history.json"
@@ -362,15 +368,38 @@ class ClassStore:
         return list(names)
 
     def roster_write(self, lines: list[str]) -> bool:
+        old = self.roster_read()
+        new = [s.strip() for s in lines if s.strip()]
         try:
             self.roster_path.parent.mkdir(parents=True, exist_ok=True)
-            self.roster_path.write_text("\n".join(s.strip() for s in lines if s.strip()),
-                                        encoding="utf-8")
+            self.roster_path.write_text("\n".join(new), encoding="utf-8")
             self._roster_cache = None
             self._roster_stamp = None
-            return True
         except Exception:
             return False
+        if old != new:
+            # 名单顺序/人数变了 → 座号跟着变，性别按「姓名」重新对齐，
+            # 避免插班/删除一个名字后所有人的性别整体错位。
+            self._remap_genders(old, new)
+        return True
+
+    def _remap_genders(self, old_names: list[str], new_names: list[str]) -> None:
+        cur = self.genders()
+        if not cur and not self.gender_path.exists():
+            return
+        by_name: dict[str, str] = {}
+        for i, n in enumerate(old_names):
+            if n and n not in by_name:
+                g = cur.get(i + 1)
+                if g:
+                    by_name[n] = g
+        new_map: dict[int, str] = {}
+        for i, n in enumerate(new_names):
+            g = by_name.get(n)
+            if g:
+                new_map[i + 1] = g
+        if new_map != cur:
+            self.set_genders(new_map)
 
     # ---- 学生列表 ----
     def get_students(self, cfg: dict) -> list[dict]:
@@ -380,6 +409,128 @@ class ClassStore:
             if names:
                 return [{"num": i + 1, "name": n} for i, n in enumerate(names)]
         return [{"num": i + 1, "name": ""} for i in range(total)]
+
+    # ---- 性别（筛选抽号的前置配置） ----
+    def genders(self) -> dict[int, str]:
+        """座号 → "m"/"f"。没配过的座号不在字典里。"""
+        out: dict[int, str] = {}
+        for d in _cache_get(self.gender_path):
+            if not isinstance(d, dict) or "num" not in d:
+                continue
+            g = str(d.get("g", ""))
+            if g in (GENDER_MALE, GENDER_FEMALE):
+                try:
+                    out[int(d["num"])] = g
+                except (TypeError, ValueError):
+                    continue
+        return out
+
+    def set_genders(self, mapping: dict[int, str]) -> bool:
+        """整体写入性别表（只保留 m/f；空表也能清空）。"""
+        rows = []
+        for n, g in sorted(mapping.items()):
+            if g in (GENDER_MALE, GENDER_FEMALE):
+                try:
+                    rows.append({"num": int(n), "g": g})
+                except (TypeError, ValueError):
+                    continue
+        _cache_set(self.gender_path, rows, durable=True)
+        return True
+
+    def gender_summary(self, students: list[dict]) -> dict:
+        """统计已配置/未配置人数（按当前学生列表，删人不留脏数据）。"""
+        g = self.genders()
+        male = female = 0
+        for s in students:
+            v = g.get(s["num"])
+            if v == GENDER_MALE:
+                male += 1
+            elif v == GENDER_FEMALE:
+                female += 1
+        total = len(students)
+        return {"total": total, "male": male, "female": female,
+                "unset": max(0, total - male - female),
+                "configured": male + female}
+
+    def gender_ready(self, students: list[dict]) -> bool:
+        """全部学生都标了性别，才允许按性别筛选。"""
+        if not students:
+            return False
+        return self.gender_summary(students)["unset"] == 0
+
+    # ---- 历史抽中次数（按座号计数） ----
+    def history_counts(self) -> dict[int, int]:
+        out: dict[int, int] = {}
+        for r in self.history():
+            if not isinstance(r, dict):
+                continue
+            try:
+                n = int(r.get("num", 0))
+            except (TypeError, ValueError):
+                continue
+            out[n] = out.get(n, 0) + 1
+        return out
+
+    # ---- 筛选 ----
+    @staticmethod
+    def normalize_filter(flt: dict | None) -> dict:
+        """把界面上的筛选条件收敛成统一结构。
+
+        gender: "" 全部 / "m" 男生 / "f" 女生
+        num_min, num_max: 座号闭区间
+        max_drawn: None 不限；0 = 历史从未抽中；n = 历史抽中 ≤ n 次
+        """
+        if not flt:
+            return {}
+        out: dict = {}
+        g = str(flt.get("gender", "") or "")
+        if g in (GENDER_MALE, GENDER_FEMALE):
+            out["gender"] = g
+        try:
+            lo = int(flt.get("num_min", 0) or 0)
+        except (TypeError, ValueError):
+            lo = 0
+        try:
+            hi = int(flt.get("num_max", 0) or 0)
+        except (TypeError, ValueError):
+            hi = 0
+        if lo > 0 or hi > 0:
+            if lo > 0 and hi > 0 and lo > hi:
+                lo, hi = hi, lo
+            out["num_min"] = max(0, lo)
+            out["num_max"] = hi if hi > 0 else 10 ** 9
+        md = flt.get("max_drawn", None)
+        if md is not None and md != "":
+            try:
+                md = int(md)
+            except (TypeError, ValueError):
+                md = None
+            if md is not None and md >= 0:
+                out["max_drawn"] = md
+        return out
+
+    def filter_students(self, students: list[dict], flt: dict | None) -> list[dict]:
+        """按筛选条件过滤学生（不看屏蔽/冷却，那一步由 pool_snapshot 做）。"""
+        f = self.normalize_filter(flt)
+        if not f:
+            return list(students)
+        genders = self.genders() if "gender" in f else {}
+        counts = self.history_counts() if "max_drawn" in f else {}
+        lo = int(f.get("num_min", 0))
+        hi = int(f.get("num_max", 10 ** 9))
+        g = f.get("gender")
+        md = f.get("max_drawn")
+        out = []
+        for s in students:
+            n = int(s["num"])
+            if n < lo or n > hi:
+                continue
+            if g and genders.get(n) != g:
+                continue
+            if md is not None and counts.get(n, 0) > md:
+                continue
+            out.append(s)
+        return out
 
     # ---- 屏蔽 ----
     def long_exempt(self) -> list[int]:
@@ -567,27 +718,34 @@ class ClassStore:
         _cache_set(self.round_path, rnd)
 
     # ---- 摇号池快照 ----
-    def pool_snapshot(self, cfg: dict) -> dict:
-        """一次性取齐：学生、长期/短期屏蔽、冷却、可用池。"""
+    def pool_snapshot(self, cfg: dict, flt: dict | None = None) -> dict:
+        """一次性取齐：学生、长期/短期屏蔽、冷却、可用池。
+
+        flt 非空时，池子再按「性别 / 座号区间 / 历史抽中次数」收窄
+        （筛选只影响可抽的人，不改动屏蔽与冷却的记录）。
+        """
         students = self.get_students(cfg)
+        cand = self.filter_students(students, flt) if flt else students
         long_set = set(self.long_exempt())
         short_set = set(self.short_exempt())
         cool_set = set(self.cooling_nums(cfg))
-        pool = [s for s in students
+        pool = [s for s in cand
                 if s["num"] not in long_set
                 and s["num"] not in short_set
                 and s["num"] not in cool_set]
         return {
             "students": students,
+            "candidates": cand,
             "pool": pool,
             "long": long_set,
             "short": short_set,
             "cool": cool_set,
             "total": len(students),
+            "filtered": bool(flt),
         }
 
-    def draw_pool(self, cfg: dict) -> list[dict]:
-        return self.pool_snapshot(cfg)["pool"]
+    def draw_pool(self, cfg: dict, flt: dict | None = None) -> list[dict]:
+        return self.pool_snapshot(cfg, flt)["pool"]
 
     # ---- 统计 ----
     def stats(self) -> list[dict]:
