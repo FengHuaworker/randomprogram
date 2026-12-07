@@ -1159,6 +1159,9 @@ class GenderEditorDialog(MaterialDialog):
         self._students = store.get_students(cfg)
         self._draft: dict[int, str] = dict(store.genders())
 
+        # 右侧留 10px：正文万一要滚动，外层滚动条不会压住表格最后一列
+        self.body_lay.setContentsMargins(0, 6, 10, 2)
+
         tip = QLabel(t("gender_hint"), self.body)
         tip.setWordWrap(True)
         tip.setStyleSheet(
@@ -1166,6 +1169,7 @@ class GenderEditorDialog(MaterialDialog):
         self.body_lay.addWidget(tip)
 
         self.count = QLabel("", self.body)
+        self.count.setMinimumHeight(20)
         self.count.setStyleSheet(
             f"font-size:13px; color:{COLORS['primary']}; background:transparent;")
         self.body_lay.addWidget(self.count)
@@ -1191,7 +1195,10 @@ class GenderEditorDialog(MaterialDialog):
         self.table.viewport().setAutoFillBackground(False)
         self.table.viewport().setStyleSheet("background:transparent;")
         enable_touch_scroll(self.table)
-        self.table.setFixedHeight(360)
+        # 高度不再写死 360：窗口只有 600 高时，卡片可用高减去标题/按钮区
+        # 只剩不到 300px，写死 360 会把下面一排「全选/设男生/设女生/清除」
+        # 推到卡片外面，只露出上半截——就是用户看到的「界面显示有问题」。
+        self.table.setFixedHeight(240)
         self.table.cellClicked.connect(self._on_cell)
         self.body_lay.addWidget(self.table)
 
@@ -1214,6 +1221,7 @@ class GenderEditorDialog(MaterialDialog):
 
         sel_hint = QLabel(t("gender_bulk_hint"), self.body)
         sel_hint.setWordWrap(True)
+        sel_hint.setMinimumHeight(18)
         sel_hint.setStyleSheet(
             f"font-size:12px; color:{COLORS['ink_faint']}; background:transparent;")
         self.body_lay.addWidget(sel_hint)
@@ -1223,6 +1231,31 @@ class GenderEditorDialog(MaterialDialog):
         ok.clicked.connect(self._save)
 
         self._rebuild()
+
+    # ------------------------------------------------------------------
+    def _fit_table(self):
+        """把表格高度调到「整行、且整块正文不超出卡片可视区」。
+
+        写死高度会出两种毛病：窗口矮时下面那排批量按钮被挤出卡片，
+        窗口高时最后一行被切一半。这里按卡片可用高度算行数再吸附到整行。
+        """
+        row = 46                                   # 与 setDefaultSectionSize 一致
+        head = self.table.horizontalHeader().sizeHint().height()
+        top = self.parentWidget().window() if self.parentWidget() else None
+        h = top.size().height() if top is not None else 720
+        # 卡片可用高 0.86*h，减去标题/落款/按钮行与正文里除表格外的固定内容
+        budget = int(max(320, h) * 0.86) - 150 - 176
+        rows = int(max(3, (budget - head) // row))
+        rows = min(rows, max(1, len(self._students)))
+        self.table.setFixedHeight(int(head + rows * row + 1))
+        self._card_lay.activate()
+        lay = self.layout()
+        if lay is not None:
+            lay.activate()
+
+    def _prepare_show(self):
+        self._fit_table()
+        super()._prepare_show()
 
     # ------------------------------------------------------------------
     def _gtext(self, g: str) -> str:
