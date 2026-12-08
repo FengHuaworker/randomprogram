@@ -1056,10 +1056,8 @@ class DrawPage(QWidget):
         n = len(self.store.round_list())
         if n == 0:
             snack(self, t("snack_reset_none")); return
-        from .ui_dialogs import require_admin
-        # 重置本轮会清空本轮记录：先过密码门，再问「是否重置」
-        if not require_admin(self, self.store.base_dir, hint=t("admin_reset_hint")):
-            return
+        # 重置本轮不再要管理员密码：只留一次「确定要重置吗」确认弹窗。
+        # 密码门保留给真正会改配置的操作（配置页 / 屏蔽 / 名单 / 班级管理）。
         if not ask(self, t("draw_reset_round"), t("confirm_reset_fmt", n=n),
                    yes=t("dlg_reset"), no=t("dlg_cancel")):
             return

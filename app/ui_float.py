@@ -32,10 +32,9 @@ from PySide6.QtCore import (Qt, QObject, QPoint, QPointF, QRectF,
                             QTimer, QPropertyAnimation, QParallelAnimationGroup,
                             QSequentialAnimationGroup, QVariantAnimation,
                             QEasingCurve, Property)
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QFontMetricsF, QImage,
-                           QGuiApplication, QIcon, QLinearGradient, QPainter,
-                           QPainterPath, QPen, QBrush, QPixmap, QRadialGradient,
-                           QTransform)
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QFontMetricsF,
+                           QGuiApplication, QIcon, QPainter, QPainterPath,
+                           QPen, QBrush, QPixmap, QRadialGradient, QTransform)
 from PySide6.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu)
 
 from . import app_data
@@ -43,14 +42,12 @@ from .lang import t
 from .theme import COLORS, display_font
 from .ui_widgets import paint_icon
 from .ui_float_batch import BatchCard
-from .ball_water import WaterSim
-from . import glass_lens
 
 # ---------------------------------------------------------------------------
 # 尺寸与节奏
 # ---------------------------------------------------------------------------
-BALL_WIN = 94            # 悬浮球窗口（含 11px 透明落影边）
-BALL_R = 36.0            # 可见圆盘半径（液态玻璃要够大才看得出折射）
+BALL_WIN = 76            # 悬浮球窗口（含 9px 透明光晕边）
+BALL_R = 29.0            # 可见圆盘半径
 CARD_W, CARD_H = 300, 356
 CARD_R = 22
 GAP = 1                  # 卡片与球窗口的贴合量（可见间距约 8px）
@@ -59,8 +56,6 @@ LONG_PRESS_MS = 3000     # 按住 3 秒（期间不移动）弹批量抽号；�
 DRAG_SLOP = 13           # 按住后移动超过该距离才进入拖拽：手抖 3 秒很容易超过 6px，
                          # 旧值会让长按被误判成拖动（用户反馈「长按直接失效」）
 CLICK_DELAY_MS = 110     # 单击延迟，给快速双击让路
-WATER_TICK_MS = 40       # 球内水的物理步进（25fps）
-BACKDROP_PAD = 18        # 拍背景时向外多拍的像素（折射会采样到球外一点）
 
 OVERLAY_PANEL_W, OVERLAY_PANEL_H = 560, 392
 
@@ -86,12 +81,6 @@ def _ease_in_cubic(x):
 
 def _font(px: float, weight: int = 400, spacing: float = 0.0) -> QFont:
     f = display_font(max(8, int(round(px))), weight)
-    # 透明窗口上不要用 ClearType 次像素抗锯齿：笔画边缘会甩出蓝/橙色边，
-    # 放大看就像字被复印了两遍。
-    try:
-        f.setStyleStrategy(QFont.NoSubpixelAntialias)
-    except Exception:
-        pass
     if spacing:
         try:
             f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, float(spacing))
@@ -188,23 +177,6 @@ class BallWindow(QWidget):
 
         self._hover_anim = None
 
-        # ---- 玻璃球折射用的背景（藏着球拍一张，再算成"透过玻璃看到的样子"）----
-        self._backdrop = None
-        self._backdrop_luma = None
-        self._lens = None
-        self._lens_key = None
-        self._capture_busy = False
-        self._pre_opacity = 1.0
-        self._glyph_cache = {}
-
-        # ---- 球里的水：液面高度 = 本轮已抽 / 总人数 ----
-        self._water = WaterSim(0.0)
-        self._water_last = (self.pos(), time.perf_counter())
-        self._water_timer = QTimer(self)
-        self._water_timer.setInterval(WATER_TICK_MS)
-        self._water_timer.timeout.connect(self._tick_water)
-        self._water_timer.start()
-
     # ---- 属性 ----
     def get_hover(self): return self._hover
     def set_hover(self, v):
@@ -274,103 +246,6 @@ class BallWindow(QWidget):
         if self.isVisible():
             self.update()
 
-    # ---- 球里的水 ----
-    def _tick_water(self):
-        """25fps：把窗口真实位移喂给水（拖拽/吸附/摇晃），液面高度跟随已抽人数。"""
-        now = time.perf_counter()
-        last_pos, last_t = self._water_last
-        pos = self.pos()
-        self._water_last = (pos, now)
-        dt = max(0.008, min(0.06, now - last_t))
-
-        dx = pos.x() - last_pos.x()
-        dy = pos.y() - last_pos.y()
-        if dx or dy:
-            # 窗口速度 → 液面倾斜 / 整体升降：拖得越快水面越斜，
-            # 上下甩动时整层水被压一下，松手后按阻尼摆回来
-            self._water.kick(dx / dt, dy / dt)
-
-        frac, ok = self.dock.round_progress()
-        frac = frac if ok else 0.0
-        if abs(frac - self._water.level) > 1e-4:
-            rising = frac > self._water.level
-            self._water.set_level(frac, splash=0.22 if rising else 0.0)
-
-        self._water.step(dt)
-        # 空杯又已经静下来时不重绘：球常驻在桌面边缘，省掉无意义的 25fps 合成
-        if self.isVisible() and (self._water.used_height() > 0.004
-                                 or not self._water.calm()):
-            self.update()
-
-    def water_level(self) -> float:
-        return self._water.level
-
-    # ---- 背景捕获 + 折射图 ----
-    def _grab_backdrop(self):
-        """拍一张球背后的桌面（调用前球必须是不可见的）。"""
-        try:
-            scr = self.dock.screen_at(self.geometry().center())
-            g = self.geometry()
-            m = BACKDROP_PAD
-            pm = scr.grabWindow(0, g.x() - m, g.y() - m,
-                                g.width() + 2 * m, g.height() + 2 * m)
-            if pm.isNull():
-                self._backdrop = None
-                return
-            img = pm.toImage().convertToFormat(QImage.Format_ARGB32)
-            self._backdrop = glass_lens.blur(img, 3)
-            self._backdrop_luma = glass_lens.mean_luma(self._backdrop)
-            self._lens_key = None
-        except Exception:
-            self._backdrop = None
-
-    def capture_backdrop(self):
-        """显式刷新背景。可见时先把自己藏一帧（约 50ms），再拍。"""
-        if self._capture_busy:
-            return
-        if not self.isVisible():
-            self._grab_backdrop()
-            return
-        self._capture_busy = True
-        self._pre_opacity = self.windowOpacity()
-        self.setWindowOpacity(0.0)
-        QTimer.singleShot(52, self._capture_finish)
-
-    def _capture_finish(self):
-        try:
-            self._grab_backdrop()
-        finally:
-            self.setWindowOpacity(self._pre_opacity or 1.0)
-            self._capture_busy = False
-            self.update()
-
-    def _lens_image(self):
-        """按当前水位/波纹重算折射图；水位和斜率没变就复用上一张。"""
-        if self._backdrop is None:
-            return None
-        sim = self._water
-        has_water = sim.used_height() > 0.004
-        wy = None
-        if has_water:
-            rw = BALL_R - 3.0
-            wy = BALL_WIN / 2.0 + rw - sim.height_at(0.5) * 2.0 * rw
-        key = (round(sim.level, 3), round(sim.slope(), 2),
-               round(sim.offset, 2), round(sim.phase, 1))
-        if self._lens is not None and self._lens_key == key:
-            return self._lens
-        img = glass_lens.refract(self._backdrop, BALL_WIN, BALL_R,
-                                 wy, sim.slope())
-        if img is not None:
-            self._lens = img
-            self._lens_key = key
-        return self._lens
-
-    def sync_water(self):
-        """立刻把水位对到本轮进度（显隐/换班级时用，不制造假浪）。"""
-        frac, ok = self.dock.round_progress()
-        self._water.set_level(frac if ok else 0.0, instant=True)
-        self._water_last = (self.pos(), time.perf_counter())
-
     def _anim_hover(self, end: float, dur: int):
         if self._hover_anim is not None:
             self._hover_anim.stop()
@@ -406,8 +281,6 @@ class BallWindow(QWidget):
         xx = avail.left() if side == "left" else avail.right() - BALL_WIN + 1
         self.move(int(xx), int(yy))
         self._rest_pos = self.pos()
-        if not self.isVisible():
-            self._grab_backdrop()      # 还没显示：这时候拍，零闪烁
 
     def snap_to_edge(self, animate: bool = True):
         scr = self.dock.screen_at(self.geometry().center())
@@ -426,7 +299,6 @@ class BallWindow(QWidget):
         a.setEndValue(target)
         a.setDuration(220)
         a.setEasingCurve(QEasingCurve.OutCubic)
-        a.finished.connect(self.capture_backdrop)   # 落定后按新位置重拍背景
         a.start()
         self._snap_anim = a
 
@@ -447,12 +319,10 @@ class BallWindow(QWidget):
         self.setAttribute(Qt.WA_TransparentForMouseEvents, False)
         if not self.isVisible():
             self.move(self._rest_pos)
-            self._grab_backdrop()      # 隐藏状态先拍一张背后的桌面
             self.setWindowOpacity(0.0 if animate else 1.0)
             self.show()
         self.raise_()
         self._breath_timer.start()
-        self.sync_water()           # 刚出现时水量就直接是本轮进度，不要空杯再灌
         if not animate:
             self.setWindowOpacity(1.0)
             return
@@ -567,38 +437,36 @@ class BallWindow(QWidget):
         p.scale(scale, scale)
         p.translate(-c)
 
-        # 桌面落影 + 玻璃本体
-        self._paint_shadow(p, c)
-        lens = self._lens_image()
-        if lens is not None:
-            # 真·折射：把球背后的桌面按球面位移重采样，再盖一层很薄的乳白
-            p.save()
-            clip = QPainterPath()
-            clip.addEllipse(c, BALL_R, BALL_R)
-            p.setClipPath(clip)
-            p.drawImage(QPointF(c.x() - BALL_WIN / 2.0, c.y() - BALL_WIN / 2.0),
-                        lens)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(250, 253, 255, 26))
-            p.drawEllipse(c, BALL_R, BALL_R)
-            p.restore()
-        else:
-            self._paint_glass_body(p, c)
+        # 桌面上的柔和落影：只在球下方，避免像贴纸
+        sh = QRadialGradient(QPointF(c.x(), c.y() + 7), BALL_R + 7)
+        sh.setColorAt(0.0, QColor(20, 26, 34, 34))
+        sh.setColorAt(0.62, QColor(20, 26, 34, 15))
+        sh.setColorAt(1.0, QColor(20, 26, 34, 0))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(sh))
+        p.drawEllipse(QPointF(c.x(), c.y() + 4), BALL_R + 5, BALL_R + 4)
 
-        # ---- 水 + 玻璃 + 刻字 ----
-        water_path, surf_pts = None, None
-        if self._water.used_height() > 0.004:
-            water_path, surf_pts = self._water_path(c)
-        if water_path is not None:
-            self._paint_water(p, c, water_path, surf_pts)
+        # 呼吸光晕：0.035~0.085，几乎察觉不到，但画面不会死
+        breath = 0.5 - 0.5 * math.cos(self._breath * 2 * math.pi)
+        halo_a = (0.035 + 0.045 * breath) + 0.05 * self._hover
+        halo = QRadialGradient(c, BALL_R + 9)
+        halo.setColorAt(0.0, QColor(94, 120, 144, int(255 * halo_a)))
+        halo.setColorAt(0.75, QColor(94, 120, 144, int(255 * halo_a * 0.55)))
+        halo.setColorAt(1.0, QColor(94, 120, 144, 0))
+        p.setBrush(QBrush(halo))
+        p.drawEllipse(c, BALL_R + 8, BALL_R + 8)
 
-        # 玻璃前层：磨砂、镜面高光、凸面厚度、边缘折射亮环
-        self._paint_glass_front(p, c)
+        # 白色纸面圆盘 + 1px 描边
+        border = QColor(COLORS["accent_soft"] if self._hover > 0.45
+                        else COLORS["card_border"])
+        p.setBrush(QColor(COLORS["surface_container_lowest"]))
+        p.setPen(QPen(border, 1.0))
+        p.drawEllipse(c, BALL_R, BALL_R)
 
-        # 刻在玻璃**正面**的字：画在最后、只画一次、不参与折射。
-        # 折射交给背景（glass_lens 已经把水下那部分按视深压过一遍），
-        # 字再折一次只会变成"糊成两截"，看着像坏了。
-        self._paint_core(p, c)
+        # 内圈：像印章的细边，给圆盘一点层次
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(74, 96, 119, 18), 1.0))
+        p.drawEllipse(c, BALL_R - 5.0, BALL_R - 5.0)
 
         # 外圈进度弧：本轮已抽 / 总人数；抽号中改成旋转弧
         arc_r = BALL_R + 4.0
@@ -618,375 +486,21 @@ class BallWindow(QWidget):
                           Qt.RoundCap))
             p.drawArc(arc_rect, 90 * 16, -int(360 * min(1.0, self._batch_t)) * 16)
 
-        p.end()
-
-    # ---- 球里的水：几何与绘制 ----
-    def _paint_shadow(self, p: QPainter, c: QPointF):
-        """两层落影：贴地的紧影 + 远场扩散影，玻璃才会「浮」在桌面上。"""
-        p.setPen(Qt.NoPen)
-        for rad, dy, alpha in ((BALL_R + 2.0, 2.0, 40),
-                               (BALL_R + 9.0, 6.0, 16)):
-            g = QRadialGradient(QPointF(c.x(), c.y() + dy), rad)
-            g.setColorAt(0.0, QColor(14, 22, 32, alpha))
-            g.setColorAt(0.60, QColor(14, 22, 32, int(alpha * 0.55)))
-            g.setColorAt(1.0, QColor(14, 22, 32, 0))
-            p.setBrush(QBrush(g))
-            p.drawEllipse(QPointF(c.x(), c.y() + dy), rad, rad * 0.96)
-
-    def _paint_glass_body(self, p: QPainter, c: QPointF):
-        """玻璃本体：近白半透明球体（左上亮、右下略冷 = 体积）。"""
-        R = BALL_R
-        p.setPen(Qt.NoPen)
-
-        body = QRadialGradient(QPointF(c.x() - R * 0.30, c.y() - R * 0.36), R * 1.55)
-        body.setColorAt(0.00, QColor(255, 255, 255, 134))
-        body.setColorAt(0.46, QColor(251, 253, 255, 116))
-        body.setColorAt(0.80, QColor(234, 244, 251, 110))
-        body.setColorAt(1.00, QColor(206, 228, 244, 132))
-        p.setBrush(QBrush(body))
-        p.drawEllipse(c, R, R)
-
-    def _paint_glass_front(self, p: QPainter, c: QPointF):
-        """玻璃前层：磨砂 veil / 镜面高光 / 凸面厚度 / 折射亮环 / 边缘色散。"""
-        R = BALL_R
-        clip = QPainterPath()
-        clip.addEllipse(c, R - 0.4, R - 0.4)
-        p.save()
-        p.setClipPath(clip)
-        p.setPen(Qt.NoPen)
-
-        # 磨砂：把水和字压到玻璃后面一层（灰雾感来自这一层）
-        p.setBrush(QColor(252, 254, 255, 22))
-        p.drawEllipse(c, R, R)
-
-        # 凸面厚度：贴边一圈极淡的冷色内阴影
-        th = QRadialGradient(c, R)
-        th.setColorAt(0.70, QColor(24, 58, 88, 0))
-        th.setColorAt(0.92, QColor(24, 58, 88, 30))
-        th.setColorAt(1.00, QColor(24, 58, 88, 12))
-        p.setBrush(QBrush(th))
-        p.drawEllipse(c, R, R)
-
-        # 左上镜面高光：贴着顶部边缘的一条亮带，别压住中间的字
-        hl = QRadialGradient(QPointF(c.x() - R * 0.24, c.y() - R * 0.58), R * 0.78)
-        hl.setColorAt(0.00, QColor(255, 255, 255, 188))
-        hl.setColorAt(0.40, QColor(255, 255, 255, 70))
-        hl.setColorAt(1.00, QColor(255, 255, 255, 0))
-        p.setBrush(QBrush(hl))
-        p.drawEllipse(QPointF(c.x() - R * 0.22, c.y() - R * 0.54), R * 0.74, R * 0.42)
-
-        # 右下：玻璃把光折回来的第二层反光
-        rb = QRadialGradient(QPointF(c.x() + R * 0.42, c.y() + R * 0.50), R * 0.78)
-        rb.setColorAt(0.00, QColor(204, 232, 250, 56))
-        rb.setColorAt(0.55, QColor(204, 232, 250, 16))
-        rb.setColorAt(1.00, QColor(204, 232, 250, 0))
-        p.setBrush(QBrush(rb))
-        p.drawEllipse(QPointF(c.x() + R * 0.36, c.y() + R * 0.48), R * 0.62, R * 0.50)
-        p.restore()
-
-        # 边缘折射亮环：1px，左上最亮、右下偏冷（亮边随光照方向）
-        rim = QLinearGradient(QPointF(c.x() - R * 0.85, c.y() - R * 0.95),
-                              QPointF(c.x() + R * 0.85, c.y() + R * 0.95))
-        rim.setColorAt(0.00, QColor(255, 255, 255, 242))
-        rim.setColorAt(0.38, QColor(246, 252, 255, 168))
-        rim.setColorAt(0.62, QColor(198, 226, 246, 146))
-        rim.setColorAt(1.00, QColor(166, 204, 232, 206))
-        p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QBrush(rim), 1.1))
-        p.drawEllipse(c, R - 0.55, R - 0.55)
-
-        # 厚边（凝胶感）：从 R-3 到 R 一圈由透到亮的折射带，
-        # 液态玻璃最像"液体"的地方就是这条比普通玻璃厚得多的边缘
-        gel = QRadialGradient(c, R)
-        gel.setColorAt(0.00, QColor(255, 255, 255, 0))
-        gel.setColorAt(0.82, QColor(255, 255, 255, 0))
-        gel.setColorAt(0.92, QColor(255, 255, 255, 54))
-        gel.setColorAt(0.975, QColor(255, 255, 255, 120))
-        gel.setColorAt(1.00, QColor(212, 236, 252, 96))
-        p.setBrush(QBrush(gel))
-        p.setPen(Qt.NoPen)
-        p.drawEllipse(c, R, R)
-
-        # 球轮廓：亮环外面压一道极淡的暗边 + 一道浅描边，
-        # 浅色桌面上也能看清球的形状（只有亮边的话会糊成一片）
-        p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(28, 58, 88, 54), 0.9))
-        p.drawEllipse(c, R + 0.35, R + 0.35)
-        p.setPen(QPen(QColor(COLORS["card_border"]), 0.7))
-        p.drawEllipse(c, R + 1.0, R + 1.0)
-
-        # 边缘色散：上缘一暖一冷两条错位细弧（玻璃透镜的彩色 fringe）
-        arc_r = R - 1.2
-        p.setPen(QPen(QColor(255, 224, 190, 92), 0.7))
-        p.drawArc(QRectF(c.x() - arc_r, c.y() - arc_r, arc_r * 2, arc_r * 2),
-                  98 * 16, 70 * 16)
-        arc_r2 = R - 0.2
-        p.setPen(QPen(QColor(172, 212, 244, 92), 0.7))
-        p.drawArc(QRectF(c.x() - arc_r2, c.y() - arc_r2, arc_r2 * 2, arc_r2 * 2),
-                  98 * 16, 70 * 16)
-
-        # 顶部 glint：一小段高亮弧，Apple 玻璃上那点"闪光"
-        gr = R - 0.9
-        p.setPen(QPen(QColor(255, 255, 255, 232), 1.7, Qt.SolidLine, Qt.RoundCap))
-        p.drawArc(QRectF(c.x() - gr, c.y() - gr, gr * 2, gr * 2), 120 * 16, 40 * 16)
-
-    def _paint_core(self, p: QPainter, c: QPointF, wet: bool = False):
-        """玻璃正面：内圈刻线 + 中心「抽」（带一点压印的立体感）。"""
-        p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(74, 96, 119, 22), 1.0))
-        p.drawEllipse(c, BALL_R - 6.0, BALL_R - 6.0)
-
-        # 桌面深浅不一：深色桌面上墨字会看不见，所以按背景亮度翻转墨色
-        dark_bg = self._backdrop_luma is not None and self._backdrop_luma < 132
-        if dark_bg:
-            # 字下面的雾白会毁掉浅色字的对比，深色桌面就不垫
-            pass
-        else:
-            pad = QRadialGradient(c, BALL_R * 0.78)
-            pad.setColorAt(0.0, QColor(255, 255, 255, 78))
-            pad.setColorAt(0.55, QColor(255, 255, 255, 42))
-            pad.setColorAt(1.0, QColor(255, 255, 255, 0))
-            p.setPen(Qt.NoPen)
-            p.setBrush(QBrush(pad))
-            p.drawEllipse(c, BALL_R * 0.80, BALL_R * 0.72)
-
-        # 中心字：宋体「抽」，颜色随 hover 从墨蓝变强调蓝（深色桌面用浅墨）
-        if dark_bg:
-            col = QColor(247, 251, 255, 236)
-        else:
-            col = QColor(COLORS["primary"]).darker(108)
+        # 中心字：宋体「抽」，颜色随 hover 从墨蓝变强调蓝
+        col = QColor(COLORS["primary"])
         if self._hover > 0.01:
-            target = (QColor(202, 226, 248) if dark_bg
-                      else QColor(COLORS["accent"]).darker(104))
+            target = QColor(COLORS["accent"])
             col = QColor(
                 int(col.red() + (target.red() - col.red()) * self._hover),
                 int(col.green() + (target.green() - col.green()) * self._hover),
                 int(col.blue() + (target.blue() - col.blue()) * self._hover))
-        # 字先画进一张带 alpha 的位图再贴上去：直接 drawText 到分层窗口上，
-        # Windows 会用 ClearType 次像素渲染，笔画边缘甩出红/蓝边（截屏放大能看见）。
-        pm = self._glyph_pixmap(col)
-        p.drawPixmap(QPointF(c.x() - BALL_WIN / 2.0, c.y() - BALL_WIN / 2.0), pm)
+        p.setPen(col)
+        f = _font(25, 500, 1.0)
+        p.setFont(f)
+        p.drawText(QRectF(c.x() - BALL_R, c.y() - BALL_R - 1.5,
+                          BALL_R * 2, BALL_R * 2), Qt.AlignCenter, "抽")
 
-    def _glyph_pixmap(self, col: QColor) -> QPixmap:
-        key = (30, col.rgba())
-        pm = self._glyph_cache.get(key)
-        if pm is not None:
-            return pm
-        dpr = 2
-        pm = QPixmap(BALL_WIN * dpr, BALL_WIN * dpr)
-        pm.fill(Qt.transparent)
-        pm.setDevicePixelRatio(dpr)
-        q = QPainter(pm)
-        q.setRenderHint(QPainter.Antialiasing | QPainter.TextAntialiasing)
-        rect = QRectF(0, -1.5, BALL_WIN, BALL_WIN)
-        # 压印：先在下缘压一道极淡的亮线，墨色再盖上去
-        light_ink = col.red() > 200
-        q.setPen(QColor(0, 0, 0, 76) if light_ink else QColor(255, 255, 255, 86))
-        q.setFont(_font(30, 600, 1.0))
-        q.drawText(rect.adjusted(0.0, 1.1, 0.0, 1.1), Qt.AlignCenter, "抽")
-        q.setPen(col)
-        q.drawText(rect, Qt.AlignCenter, "抽")
-        q.end()
-        self._glyph_cache[key] = pm
-        return pm
-
-    def _water_path(self, c: QPointF):
-        """把液面场采样成路径：水面曲线 + 圆下半弧，再和圆求交。"""
-        R = BALL_R - 3.0          # 水收在玻璃壁里，外面留一圈玻璃
-        sim = self._water
-        steps = 27
-        pts = []
-        for i in range(steps):
-            u = i / (steps - 1.0)
-            x = -R + 2.0 * R * u
-            half = math.sqrt(max(0.0, R * R - x * x))
-            # 液面最多顶到杯口下面一点点：满水时留一像素玻璃边，
-            # 否则高光线会贴着圆盘描边绕一圈，看着像个白箍。
-            hh = min(0.965, sim.height_at(u))
-            # 毛细：水贴壁时往上爬一点，液面在两端上翘（meniscus）
-            edge = min(u, 1.0 - u)
-            if edge < 0.12:
-                hh += 0.05 * (1.0 - edge / 0.12) ** 2
-            y = c.y() + R - hh * 2.0 * R
-            y = _clamp(y, c.y() - half, c.y() + half)
-            pts.append(QPointF(c.x() + x, y))
-
-        path = QPainterPath()
-        path.moveTo(pts[0])
-        for pt in pts[1:]:
-            path.lineTo(pt)
-        path.arcTo(QRectF(c.x() - R, c.y() - R, R * 2, R * 2), 0, -180)
-        path.closeSubpath()
-
-        disc = QPainterPath()
-        disc.addEllipse(c, R, R)
-        return path.intersected(disc), pts
-
-    def _paint_water(self, p: QPainter, c: QPointF, path: QPainterPath, pts):
-        """液体本体：体积渐变 + 液面镜面 + 焦散 + 气泡 + 杯底聚光 + 满水外溢。
-
-        水被收在 BALL_R-3.0 里，外面留一圈玻璃壁——不然整个球像被灌满的
-        气球，而不是「一个装着水的玻璃球」。
-        """
-        R = BALL_R - 3.0
-        sim = self._water
-        bottom = c.y() + R
-        top = min(pt.y() for pt in pts)
-        ph = sim.phase
-
-        p.save()
-        p.setClipPath(path)
-        p.setPen(Qt.NoPen)
-
-        # 水是**透明**的：几乎不上色，只加一层极淡的冷调 + 极浅的深度。
-        # 让「水」立起来的是液面、焦散、气泡和折射（背景已经被 glass_lens 折过）——
-        # 不是一块蓝。
-        g = QLinearGradient(QPointF(c.x(), top), QPointF(c.x(), bottom))
-        g.setColorAt(0.00, QColor(234, 250, 255, 30))
-        g.setColorAt(0.45, QColor(178, 224, 246, 50))
-        g.setColorAt(1.00, QColor(108, 178, 216, 70))
-        p.setBrush(QBrush(g))
-        p.drawPath(path)
-
-        # 液面下的一层雾光：光刚进水时被散射，这是「水面」最像水的地方
-        mist = QLinearGradient(QPointF(c.x(), top), QPointF(c.x(), top + 7.0))
-        mist.setColorAt(0.00, QColor(240, 252, 255, 96))
-        mist.setColorAt(0.55, QColor(226, 246, 255, 40))
-        mist.setColorAt(1.00, QColor(214, 240, 255, 0))
-        p.setBrush(QBrush(mist))
-        p.drawRect(QRectF(c.x() - R, top - 1.0, R * 2, 9.0))
-
-        # 球是透镜：光被聚在杯底，画一小片聚光
-        gl = QRadialGradient(QPointF(c.x(), bottom - 3.5), R * 0.8)
-        gl.setColorAt(0.0, QColor(196, 236, 252, 32))
-        gl.setColorAt(1.0, QColor(196, 236, 252, 0))
-        p.setBrush(QBrush(gl))
-        p.drawEllipse(QPointF(c.x(), bottom - 3.5), R * 0.66, R * 0.40)
-
-        # 焦散：水面把光折成几条游动的亮带——水面越晃，亮带晃得越厉害
-        slope = abs(sim.slope()) + abs(sim.offset)
-        for k, (dy_off, alpha, spd, wid) in enumerate(
-                ((2.6, 54, 2.2, 2.4), (5.8, 34, 1.7, 1.8), (9.4, 20, 1.3, 1.4))):
-            cpath = QPainterPath()
-            first = True
-            for pt in pts:
-                if pt.y() >= bottom - 1.0:
-                    continue
-                yy = pt.y() + dy_off + (1.15 + 2.6 * slope) * math.sin(
-                    pt.x() * (0.42 + 0.05 * k) + ph * spd + k * 1.9)
-                if yy >= bottom - 0.5:
-                    continue
-                if first:
-                    cpath.moveTo(pt.x(), yy)
-                    first = False
-                else:
-                    cpath.lineTo(pt.x(), yy)
-            if not first:
-                p.setBrush(Qt.NoBrush)
-                p.setPen(QPen(QColor(232, 249, 255, alpha), wid,
-                              Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-                p.drawPath(cpath)
-
-        # 气泡：抽得越多、水越深，气泡越多
-        if sim.base > 0.2:
-            p.setBrush(Qt.NoBrush)
-            for i in range(4):
-                u = 0.22 + 0.19 * i
-                x = c.x() - R + 2.0 * R * u
-                half = math.sqrt(max(0.0, R * R - (x - c.x()) ** 2))
-                y_s = c.y() + R - sim.height_at(u) * 2.0 * R
-                y_b = c.y() + half - 1.2
-                if y_b - y_s < 7.0:
-                    continue
-                t = (ph * 0.40 + i * 0.27) % 1.0
-                y = y_b - t * (y_b - y_s)
-                r = 0.7 + 0.4 * (0.5 + 0.5 * math.sin(ph * 2.6 + i * 1.4))
-                p.setPen(QPen(QColor(240, 251, 255, int(104 * (1.0 - 0.7 * t))), 0.85))
-                p.drawEllipse(QPointF(x, y), r, r)
-        p.restore()
-
-        # ---- 液面 ----
-        sp = QPainterPath()
-        sp.moveTo(pts[0])
-        for pt in pts[1:]:
-            sp.lineTo(pt)
-        disc = QPainterPath()
-        disc.addEllipse(c, BALL_R - 0.7, BALL_R - 0.7)
-        free = _clamp((0.94 - sim.base) / 0.2, 0.0, 1.0)   # 1=自由液面，0=满到杯口
-        p.save()
-        p.setClipPath(disc)
-        p.setBrush(Qt.NoBrush)
-        # 水面下压一道暗边给液面定界
-        dark = QPainterPath()
-        dark.moveTo(pts[0].x(), pts[0].y() + 1.2)
-        for pt in pts[1:]:
-            dark.lineTo(pt.x(), pt.y() + 1.2)
-        p.setPen(QPen(QColor(16, 52, 80, int(46 * free)), 1.0,
-                      Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        p.drawPath(dark)
-        # 液面高光：中间一段最亮、往两端收掉（贯穿整球的亮线会像贴纸）
-        mid = QPainterPath()
-        lo, hi = int(len(pts) * 0.16), int(len(pts) * 0.84)
-        mid.moveTo(pts[lo])
-        for pt in pts[lo:hi]:
-            mid.lineTo(pt)
-        p.setPen(QPen(QColor(226, 246, 255, int(52 * free)), 3.2,
-                      Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        p.drawPath(sp)
-        p.setPen(QPen(QColor(252, 255, 255, int(185 * free)), 1.4,
-                      Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        p.drawPath(mid)
-        p.restore()
-
-        # 毛细：水沿玻璃壁往上爬的一小段，液面和球壁接触处才有「水的表面张力」
-        for pt, sgn in ((pts[0], 1.0), (pts[-1], -1.0)):
-            if pt.y() > bottom - 3.0:
-                continue
-            a = int(150 * free)
-            if a <= 4:
-                continue
-            p.setPen(QPen(QColor(236, 250, 255, a), 1.0, Qt.SolidLine, Qt.RoundCap))
-            p.drawLine(QPointF(pt.x(), pt.y() + 2.0),
-                       QPointF(pt.x() + sgn * 0.5, pt.y() - 2.6))
-            # 色散：一侧偏暖、一侧偏冷（玻璃边缘的彩色 fringe）
-            p.setPen(QPen(QColor(255, 226, 190, int(a * 0.42)), 0.8))
-            p.drawLine(QPointF(pt.x() - 1.1, pt.y() + 2.4),
-                       QPointF(pt.x() - 1.1, pt.y() - 2.2))
-            p.setPen(QPen(QColor(170, 214, 244, int(a * 0.42)), 0.8))
-            p.drawLine(QPointF(pt.x() + 1.1, pt.y() + 2.4),
-                       QPointF(pt.x() + 1.1, pt.y() - 2.2))
-
-        # 水漫过界面：满员时球壁外贴一层薄水膜，边缘挂水珠往下走
-        over = _clamp((sim.level - 0.90) / 0.10, 0.0, 1.0)
-        if over > 0.02:
-            bulge = 0.4 + 1.3 * over
-            outer = QPainterPath()
-            outer.addEllipse(c, BALL_R - 0.4 + bulge, BALL_R - 0.4 + bulge)
-            inner = QPainterPath()
-            inner.addEllipse(c, BALL_R - 0.4, BALL_R - 0.4)
-            film = outer.subtracted(inner)
-            clip = QPainterPath()
-            clip.addRect(QRectF(c.x() - 40, c.y() - 40, 80, 40 - BALL_R * 0.16))
-            p.save()
-            p.setClipPath(film.intersected(clip))
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(140, 196, 226, int(120 * over)))
-            p.drawRect(QRectF(c.x() - 40, c.y() - 40, 80, 80))
-            p.restore()
-
-            for i, ang in enumerate((-62.0, -108.0, -136.0)):
-                t = (ph * 0.55 + i * 0.31) % 1.0
-                rad = math.radians(ang)
-                rr = BALL_R - 0.4 + bulge + t * 2.6
-                x = c.x() + rr * math.cos(rad)
-                y = c.y() + rr * math.sin(rad) + t * 3.4
-                a = int((1.0 - t) * 130 * over)
-                if a <= 2:
-                    continue
-                p.setPen(Qt.NoPen)
-                p.setBrush(QColor(158, 208, 232, a))
-                r = 0.85 + 0.4 * over
-                p.drawEllipse(QPointF(x, y), r, r * 1.15)
+        p.end()
 
     # ---- 鼠标 ----
     def mousePressEvent(self, e):
@@ -1011,7 +525,6 @@ class BallWindow(QWidget):
         self._click_token += 1
         self.set_press(1.0)
         self._start_batch_press()
-        self._water.splash(0.18)      # 手指按下：水面被碰一下，回弹一下
 
     def mouseMoveEvent(self, e):
         if not self._pressing:
@@ -1069,7 +582,6 @@ class BallWindow(QWidget):
         self._click_token += 1
         self._dragging = False
         self.set_press(0.0)
-        self._water.splash(0.45)      # 双击抽号：水被“砸”一下
         if self.dock.block_ball():
             return
         self.dock.quick_draw()
@@ -2612,10 +2124,8 @@ class FloatDock(QObject):
         store = self.win.store
         if store is None:
             return
-        # 悬浮球的重置同样过管理员密码门（主窗口可能已收进托盘，弹窗按屏幕居中）
-        from .ui_dialogs import require_admin
-        if not require_admin(None, store.base_dir, hint=t("admin_reset_hint")):
-            return
+        # 不再要管理员密码：卡片上的重置按钮本身已是「2.6 秒内点两下」的
+        # 双击确认，防误触够用；再叠一道密码门只会让日常清场变麻烦。
         store.reset_round()
         self.win.notify_external_draw()
         self.card.reset_visual()

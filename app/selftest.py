@@ -583,39 +583,6 @@ def _gui_tests(app, base: Path) -> None:
     cs._begin(-1); cs._end(); cs._begin(-1); cs._end()
     _check("步进器：到 1 不出负数", cs.value() == 1, str(cs.value()))
 
-    # 球里的水：面积↔液面、波动的传播与收敛、拖拽冲量
-    from .ball_water import WaterSim
-    hs = [WaterSim.height_for_area(a) for a in (0.0, 0.25, 0.5, 0.75, 1.0)]
-    _check("水位：空杯高度为 0", hs[0] == 0.0)
-    _check("水位：满杯顶到杯口", abs(hs[-1] - 1.0) < 1e-6, str(hs[-1]))
-    _check("水位：面积单调递增", all(hs[i] < hs[i + 1] for i in range(4)), str(hs))
-    _check("水位：半杯面积→约半高", abs(hs[2] - 0.5) < 0.02, str(hs[2]))
-    ws = WaterSim(0.5)
-    _check("水位：初始化为目标液面", abs(ws.used_height() - ws.base) < 1e-6)
-    ws.kick(1600.0, 0.0)                     # 横向猛拖
-    _check("水位：横向冲量让液面倾斜", abs(ws.tilt) > 0.1, f"{ws.tilt:.3f}")
-    tilt0 = abs(ws.tilt)
-    for _ in range(40):
-        ws.step(0.04)
-    _check("水位：松手后倾斜收敛", abs(ws.tilt) < tilt0 * 0.5, f"{ws.tilt:.4f}")
-    ws.set_level(0.9, instant=True)
-    ws.splash(0.35)
-    ws.step(0.04)
-    mid, edge = ws._h[15], ws._h[0]
-    _check("水位：水花中间高两边低", mid > edge, f"{mid:.3f} vs {edge:.3f}")
-    ws2 = WaterSim(0.6)
-    ws2.kick(0.0, 900.0)                     # 上下猛晃
-    _check("水位：竖向冲量让整层水被抬", ws2.offset > 0.1, f"{ws2.offset:.3f}")
-    for _ in range(300):
-        ws2.step(0.04)
-    peak = max(abs(v) for v in ws2._v)
-    _check("水位：长时间步进不发散", peak < 0.5 and ws2.calm(), f"peak={peak:.3f}")
-    ws3 = WaterSim(1.0)
-    for _ in range(200):
-        ws3.step(0.04)
-    _check("水位：满水不溢出物理上限",
-           all(0.0 <= h <= 1.35 for h in ws3._h), str(max(ws3._h)))
-
     # 长按判定：手抖 10px 仍然算长按（旧阈值 6px 会把长按吃掉）
     from . import ui_float
     _check("长按：拖拽阈值放宽到 12px 以上", ui_float.DRAG_SLOP >= 12,

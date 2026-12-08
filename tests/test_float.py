@@ -119,16 +119,18 @@ def main():
               f"{win.draw_page.num_label.text()} vs {card._num}")
 
         # 3) 重置：第一次只进入确认态，第二次才真正清空
-        #    重置要过管理员密码门，测试里直接解锁会话（不弹窗）
+        #    重置属于日常操作，不再要管理员密码——这里故意锁着会话验证
         from app import security
-        security.unlock()
+        security.lock()
+        check("重置前处于锁定态", security.is_unlocked() is False)
         before_reset = len(win.store.round_list())
         card.arm_reset()
         check("重置第一次不执行", len(win.store.round_list()) == before_reset)
         check("重置进入确认态", card._reset_until > time.perf_counter())
         card.arm_reset()
         pump(app, 80)
-        check("重置第二次清空本轮", len(win.store.round_list()) == 0)
+        check("重置不需要密码（锁态下依然清空）", len(win.store.round_list()) == 0,
+              f"locked={not security.is_unlocked()}，剩余 {len(win.store.round_list())} 条")
         check("重置后卡片归零", card._count == 0 and card._state == "empty")
         check("重置保留历史", len(win.store.history()) == before_hist + 1)
 
